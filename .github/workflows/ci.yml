@@ -27,7 +27,7 @@ jobs:
           dotnet-version: 8.0.x
       - run: dotnet build ThreatInventory.sln --configuration Release
       - run: dotnet test tests/ThreatInventory.UnitTests --configuration Release --no-build --logger trx --results-directory TestResults
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: unit-results-${{ matrix.os }}
@@ -43,7 +43,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet test tests/ThreatInventory.IntegrationTests --configuration Release --logger trx --results-directory TestResults
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: integration-results
@@ -59,7 +59,7 @@ jobs:
         with:
           dotnet-version: 8.0.x
       - run: dotnet test tests/ThreatInventory.E2ETests --configuration Release --logger trx --results-directory TestResults
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: e2e-results
