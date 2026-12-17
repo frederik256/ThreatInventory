@@ -1,6 +1,6 @@
 # ThreatInventory
 
-ThreatInventory is a C# worker service targeting .NET 8. The repository starts
+ThreatInventory is a C# worker service targeting .NET 10 LTS. The repository starts
 with a service and CI scaffold; it does not yet perform inventory scans.
 
 ## Layout
@@ -20,7 +20,7 @@ with a service and CI scaffold; it does not yet perform inventory scans.
 
 ## Build and test locally
 
-Install the .NET 8 SDK. For integration tests, run a Docker-compatible engine
+Install the .NET 10 SDK. For integration tests, run a Docker-compatible engine
 in Linux container mode (for example, Docker Desktop with Linux containers on
 Windows).
 

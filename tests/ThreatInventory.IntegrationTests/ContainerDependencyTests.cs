@@ -8,8 +8,7 @@ public sealed class ContainerDependencyTests
     [Fact]
     public async Task CanReachAnHttpDependency()
     {
-        await using var dependency = new ContainerBuilder()
-            .WithImage("nginx:1.28-alpine")
+        await using var dependency = new ContainerBuilder("nginx:1.28-alpine")
             .WithPortBinding(80, assignRandomHostPort: true)
             .WithWaitStrategy(Wait.ForUnixContainer()
                 .UntilHttpRequestIsSucceeded(request => request.ForPort(80)))
