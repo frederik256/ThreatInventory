@@ -17,8 +17,31 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
     {
         if (apps.Count == 0)
             return new([], cache);
-        var snapshot = await http.GetAsync(Name, options.Value.Intelligence.EndOfLifeUrl, cache, cancellationToken)
-            .ConfigureAwait(false);
+        var snapshot = await RefreshAsync(cache, cancellationToken).ConfigureAwait(false);
+        var lookup = new ProductCatalog.Lookup(CatalogProducts(snapshot), []);
+        var resolved = apps.Select(app => app with { IntelligenceProductKey = lookup.Resolve(app) ?? "" }).ToArray();
+        return QueryResolved(resolved, snapshot);
+    }
+
+    internal Task<FeedCacheEntry> RefreshAsync(FeedCacheEntry? cache, CancellationToken cancellationToken) =>
+        http.GetAsync(Name, options.Value.Intelligence.EndOfLifeUrl, cache, cancellationToken);
+
+    internal IEnumerable<ProductCatalog.Product> CachedProducts(FeedCacheEntry? cache) =>
+        cache?.SourceUrl == options.Value.Intelligence.EndOfLifeUrl && cache.Payload is not null
+            ? CatalogProducts(cache) : [];
+
+    internal static ProductCatalog.Product[] CatalogProducts(FeedCacheEntry snapshot)
+    {
+        using var document = FeedHttpClient.Parse(snapshot);
+        return document.RootElement.RequiredArray("result").Where(product => product.Text("name") is not null)
+            .Select(product => new ProductCatalog.Product(ProductIdentity.CanonicalName(product.Text("name")!),
+                product.Array("aliases").Where(alias => alias.ValueKind == JsonValueKind.String)
+                    .Select(alias => alias.GetString()!).Append(product.Text("label") ?? "").ToArray(),
+                product.Text("publisher"))).ToArray();
+    }
+
+    internal IntelligenceFeedResult QueryResolved(IReadOnlyList<InstalledApp> apps, FeedCacheEntry snapshot)
+    {
         using var document = FeedHttpClient.Parse(snapshot);
         var products = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var product in document.RootElement.RequiredArray("result"))
@@ -26,10 +49,6 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
             if (product.Text("name") is not { } name)
                 continue;
             products.TryAdd(ProductIdentity.CanonicalName(name), product);
-            if (product.Text("label") is { } label)
-                products.TryAdd(ProductIdentity.CanonicalName(label), product);
-            foreach (var alias in product.Array("aliases").Where(alias => alias.ValueKind == JsonValueKind.String))
-                products.TryAdd(ProductIdentity.CanonicalName(alias.GetString()!), product);
         }
 
         var findings = new List<Finding>();

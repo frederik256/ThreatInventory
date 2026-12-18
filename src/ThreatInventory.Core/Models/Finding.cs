@@ -33,6 +33,7 @@ public sealed record Finding(string Id, string AppId, FindingType Type, FindingS
     public bool IsKnownExploited { get; init; }
     public bool IsApproachingEndOfLife { get; init; }
     public bool RequiresManualUpdate { get; init; }
+    public string? AffectedVersion { get; init; }
     public string? RecommendedVersion { get; init; }
     public Uri? AdvisoryUrl { get; init; }
     public FeedFreshness? Freshness { get; init; }

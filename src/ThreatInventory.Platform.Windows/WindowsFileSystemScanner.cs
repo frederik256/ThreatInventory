@@ -124,7 +124,8 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                     fingerprints[path] = new BinaryFingerprint(size, modified, hash);
                     apps.Add(new InstalledApp(path, name, version)
                     {
-                        Vendor = info.Vendor, InstallDirectory = Path.GetDirectoryName(path), Evidence = evidence
+                        Vendor = info.Vendor, Signer = info.Signer, InstallDirectory = Path.GetDirectoryName(path),
+                        Evidence = evidence
                     });
                 }
                 catch (Exception ex) when (IsMissing(ex)) { }

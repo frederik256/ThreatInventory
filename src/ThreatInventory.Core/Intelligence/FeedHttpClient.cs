@@ -12,11 +12,13 @@ public sealed class FeedHttpClient(HttpClient client, IOptions<ThreatInventoryOp
 {
     public void Dispose() => client.Dispose();
 
-    internal async Task<FeedCacheEntry> GetAsync(string name, string url, FeedCacheEntry? cache, CancellationToken token)
+    internal async Task<FeedCacheEntry> GetAsync(string name, string url, FeedCacheEntry? cache, CancellationToken token,
+        int? maxBytes = null)
     {
+        var cap = maxBytes ?? options.Value.Intelligence.MaxResponseBytes;
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         if (cache?.SourceUrl != url || cache.Payload is null
-            || cache.Payload.Length > options.Value.Intelligence.MaxResponseBytes)
+            || cache.Payload.Length > cap)
             cache = null;
         if (EntityTagHeaderValue.TryParse(cache?.ETag, out var tag) && tag != EntityTagHeaderValue.Any)
             request.Headers.IfNoneMatch.Add(tag);
@@ -29,7 +31,7 @@ public sealed class FeedHttpClient(HttpClient client, IOptions<ThreatInventoryOp
             return new FeedCacheEntry(name, timeProvider.GetUtcNow())
             {
                 SourceUrl = url,
-                Payload = await ReadAsync(response, ct).ConfigureAwait(false),
+                Payload = await ReadAsync(response, ct, cap).ConfigureAwait(false),
                 ETag = response.Headers.ETag?.ToString(),
                 LastModifiedUtc = response.Content.Headers.LastModified
             };
@@ -37,7 +39,7 @@ public sealed class FeedHttpClient(HttpClient client, IOptions<ThreatInventoryOp
     }
 
     internal Task<byte[]> ReadJsonAsync(HttpRequestMessage request, CancellationToken token) =>
-        SendAsync(request, ReadAsync, token);
+        SendAsync(request, (response, ct) => ReadAsync(response, ct, options.Value.Intelligence.MaxResponseBytes), token);
 
     private async Task<T> SendAsync<T>(HttpRequestMessage request,
         Func<HttpResponseMessage, CancellationToken, Task<T>> read, CancellationToken token)
@@ -49,10 +51,9 @@ public sealed class FeedHttpClient(HttpClient client, IOptions<ThreatInventoryOp
         return await read(response, timeout.Token).ConfigureAwait(false);
     }
 
-    private async Task<byte[]> ReadAsync(HttpResponseMessage response, CancellationToken token)
+    private static async Task<byte[]> ReadAsync(HttpResponseMessage response, CancellationToken token, int cap)
     {
         response.EnsureSuccessStatusCode();
-        var cap = options.Value.Intelligence.MaxResponseBytes;
         if (response.Content.Headers.ContentLength > cap)
             throw new InvalidDataException("Intelligence response exceeded the configured byte limit.");
         await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);

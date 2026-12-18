@@ -15,7 +15,7 @@ public static class ActionableUpdateProjection
         var apps = state.Apps.ToLookup(app => app.Id, StringComparer.Ordinal);
         return state.Findings.Where(finding => finding.Status == FindingStatus.Active)
             .SelectMany(finding => apps[finding.AppId].Take(1).Select(app => new ActionableUpdateSummary(
-                app.ProductName, app.InstalledVersion, finding.RecommendedVersion, finding.Type,
+                app.ProductName, finding.AffectedVersion ?? app.InstalledVersion, finding.RecommendedVersion, finding.Type,
                 finding.Severity, PublicAdvisory(finding.AdvisoryUrl))))
             .ToArray();
     }
@@ -26,7 +26,7 @@ public static class ActionableUpdateProjection
             item.Id == findingId && item.Status == FindingStatus.Active);
         var app = finding is null ? null : state.Apps.FirstOrDefault(item => item.Id == finding.AppId);
         return finding is null || app is null ? null : new(
-            app.ProductName, app.InstalledVersion, finding.RecommendedVersion, finding.Type,
+            app.ProductName, finding.AffectedVersion ?? app.InstalledVersion, finding.RecommendedVersion, finding.Type,
             finding.Severity, PublicAdvisory(finding.AdvisoryUrl), finding.Freshness);
     }
 

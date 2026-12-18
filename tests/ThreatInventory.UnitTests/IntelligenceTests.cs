@@ -90,6 +90,71 @@ public sealed class IntelligenceTests
     }
 
     [Fact]
+    public async Task OutdatedAndVulnerableEvidenceVersionsReportAgainstTheClusteredApp()
+    {
+        var store = new MemoryStore { State = new() { Apps = [new("suite", "Example Suite", "3.0")
+        {
+            Evidence = [new(DiscoverySource.Registry, "v3.0"), new(DiscoverySource.FileSystem, "1.0"),
+                new(DiscoverySource.FileSystem, "v1.0"), new(DiscoverySource.FileSystem, "2.0")]
+        }] } };
+        var feed = new VendorFeed("updates", (apps, _) =>
+        {
+            Assert.Equal(["3.0", "1.0", "2.0"], apps.Select(app => app.InstalledVersion));
+            Assert.Equal(3, apps.Select(app => app.Id).Distinct().Count());
+            var old = Assert.Single(apps, app => app.InstalledVersion == "1.0");
+            return Task.FromResult(new IntelligenceFeedResult(
+                [new("vulnerability", old.Id, FindingType.Vulnerability, FindingSeverity.High)], null)
+            {
+                Releases = [new("example-suite", "3.0", new("updates", DateTimeOffset.UnixEpoch), true, null)]
+            });
+        });
+
+        await Engine(store, feed).RunAsync();
+
+        Assert.Equal(3, store.State.Findings.Count);
+        Assert.All(store.State.Findings, finding => Assert.Equal("suite", finding.AppId));
+        var outdated = store.State.Findings.Where(finding => finding.Type == FindingType.Outdated).ToArray();
+        Assert.Equal(["1.0", "2.0"], outdated.Select(finding => finding.AffectedVersion));
+        Assert.All(outdated, finding => Assert.Equal("3.0", finding.RecommendedVersion));
+        Assert.Single(store.State.Findings, finding => finding.Type == FindingType.Vulnerability);
+        Assert.Equal(3, store.State.Findings.Select(finding => finding.Id).Distinct().Count());
+        Assert.Equal(["1.0", "1.0", "2.0"], ActionableUpdateProjection.List(store.State)
+            .Select(update => update.InstalledVersion));
+        Assert.All(store.State.Findings, finding =>
+            Assert.Equal(finding.AffectedVersion, ActionableUpdateProjection.GetDetails(store.State, finding.Id)!
+                .InstalledVersion));
+    }
+
+    [Theory]
+    [InlineData(FindingType.Vulnerability, "ADV", "intel:Vulnerability:ADV:suite")]
+    [InlineData(FindingType.EndOfLife, null, "intel:EndOfLife:suite")]
+    public async Task RetainsEachAffectedVersionAndItsRecommendedFix(FindingType type, string? reference, string primaryId)
+    {
+        var store = new MemoryStore { State = new() { Apps = [new("suite", "Example Suite", "3.0")
+        {
+            Evidence = [new(DiscoverySource.FileSystem, "v1.0"), new(DiscoverySource.FileSystem, "2.0")]
+        }] } };
+        var feed = new TestFeed("updates", (apps, _) => Task.FromResult(new IntelligenceFeedResult(
+            apps.Select(app => new Finding("source", app.Id, type, FindingSeverity.High)
+            {
+                VulnerabilityId = reference,
+                RecommendedVersion = ProductIdentity.VersionKey(app.InstalledVersion) + ".1"
+            }).ToArray(), null)));
+
+        await Engine(store, feed).RunAsync();
+
+        Assert.Equal(3, store.State.Findings.Count);
+        var findings = store.State.Findings.ToDictionary(finding => finding.Id, StringComparer.Ordinal);
+        Assert.Null(findings[primaryId].AffectedVersion);
+        Assert.Equal("3.0.1", findings[primaryId].RecommendedVersion);
+        var suffix = primaryId["intel:".Length..];
+        Assert.Equal("v1.0", findings[$"intel:version:1.0:{suffix}"].AffectedVersion);
+        Assert.Equal("1.0.1", findings[$"intel:version:1.0:{suffix}"].RecommendedVersion);
+        Assert.Equal("2.0", findings[$"intel:version:2.0:{suffix}"].AffectedVersion);
+        Assert.Equal("2.0.1", findings[$"intel:version:2.0:{suffix}"].RecommendedVersion);
+    }
+
+    [Fact]
     public async Task OutdatedUsesTheBaselineForEachInstalledReleaseTrack()
     {
         var store = new MemoryStore { State = new()

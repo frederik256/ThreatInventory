@@ -1,4 +1,8 @@
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -135,6 +139,40 @@ public sealed class WindowsDiscoveryTests
         Assert.Equal("ThreatInventory.UnitTests", version.ProductName);
         Assert.False(string.IsNullOrWhiteSpace(version.ProductVersion));
         Assert.False(string.IsNullOrWhiteSpace(version.FileVersion));
+    }
+
+    [Fact]
+    public void PeReaderKeepsAnEmbeddedSignerAlongsideTheVersionResourcePublisher()
+    {
+        var pe = File.ReadAllBytes(typeof(WindowsDiscoveryTests).Assembly.Location);
+        var baseline = new PeVersionInfoReader().Read(new MemoryStream(pe), 65536);
+        Assert.False(string.IsNullOrWhiteSpace(baseline?.Vendor));
+        Assert.Null(baseline.Signer);
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Example Signer", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var cert = request.CreateSelfSigned(DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch.AddDays(1));
+        var cms = new SignedCms(new ContentInfo(new byte[] { 1 }));
+        cms.ComputeSignature(new CmsSigner(cert));
+        var signature = cms.Encode();
+        var start = (pe.Length + 7) & ~7;
+        var length = 8 + signature.Length;
+        Array.Resize(ref pe, start + ((length + 7) & ~7));
+        var optionalHeader = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(0x3c)) + 24;
+        var directory = optionalHeader +
+            (BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(optionalHeader)) == 0x20b ? 112 : 96) + 8 * 4;
+        BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(directory), start);
+        BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(directory + 4), pe.Length - start);
+        BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(start), length);
+        BinaryPrimitives.WriteUInt16LittleEndian(pe.AsSpan(start + 4), 0x0200);
+        BinaryPrimitives.WriteUInt16LittleEndian(pe.AsSpan(start + 6), 0x0002);
+        signature.CopyTo(pe, start + 8);
+
+        using var file = new MemoryStream(pe);
+        var version = new PeVersionInfoReader().Read(file, 65536);
+
+        Assert.NotNull(version);
+        Assert.Equal(baseline.Vendor, version.Vendor);
+        Assert.Equal("Example Signer", version.Signer);
     }
 
     [Fact]

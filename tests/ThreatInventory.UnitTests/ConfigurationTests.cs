@@ -54,6 +54,20 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void WingetCatalogRequiresHttpsWithoutUserInfoOrFragment()
+    {
+        var options = new ThreatInventoryOptions();
+        var validator = new ThreatInventoryOptionsValidator();
+        foreach (var invalid in new[] { "http://127.0.0.1/source.msix", "https://user@host/source.msix",
+                     "https://host/source.msix#fragment" })
+        {
+            options.Intelligence.WingetCatalogUrl = invalid;
+            Assert.Contains("Intelligence.WingetCatalogUrl must use HTTPS without credentials or a fragment.",
+                validator.Validate(null, options).Failures!);
+        }
+    }
+
+    [Fact]
     public void DefaultDataDirectoryIsFullyQualified()
     {
         var options = new ThreatInventoryOptions();

@@ -54,7 +54,8 @@ public sealed class ActionEmailAlerts(
 
             _lastAttempt = clock.GetTimestamp();
             await notifier.NotifyAsync(candidates.Select(candidate => new EmailAlert(
-                candidate.App.ProductName, candidate.App.InstalledVersion, candidate.Finding.RecommendedVersion,
+                candidate.App.ProductName, candidate.Finding.AffectedVersion ?? candidate.App.InstalledVersion,
+                candidate.Finding.RecommendedVersion,
                 candidate.Finding.Type, candidate.Finding.Severity, candidate.Finding.IsKnownExploited))
                 .ToArray(), cancellationToken).ConfigureAwait(false);
 

@@ -85,6 +85,18 @@ public sealed class McpUpdateToolsTests
         Assert.Equal(isPublic ? version : null, update.RecommendedVersion);
     }
 
+    [Fact]
+    public async Task ListsAndDetailsTheAffectedBinaryVersionInsteadOfTheAppVersion()
+    {
+        var tools = CreateTools(new("app", "Example Suite", "3.0"), new("finding", "app",
+            FindingType.Vulnerability, FindingSeverity.High) { AffectedVersion = "1.2.3" });
+
+        var listed = Assert.Single((await tools.ListUpdatesAsync()).Updates);
+        Assert.Equal("1.2.3", listed.InstalledVersion);
+        var details = await tools.GetUpdateDetailsAsync(listed.FindingId, CancellationToken.None);
+        Assert.Equal("1.2.3", details.Update.InstalledVersion);
+    }
+
     [Theory]
     [InlineData("2026-12-19T10:00")]
     [InlineData("2026-12-19T10:00Z")]

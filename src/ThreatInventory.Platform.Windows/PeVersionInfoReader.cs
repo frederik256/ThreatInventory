@@ -7,7 +7,10 @@ using System.Text;
 
 namespace ThreatInventory.Platform.Windows;
 
-internal sealed record PeVersionInfo(string? ProductName, string? Vendor, string? ProductVersion, string? FileVersion);
+internal sealed record PeVersionInfo(string? ProductName, string? Vendor, string? ProductVersion, string? FileVersion)
+{
+    public string? Signer { get; init; }
+}
 
 internal interface IPeVersionInfoReader
 {
@@ -33,8 +36,11 @@ internal sealed class PeVersionInfoReader : IPeVersionInfoReader
             if (header is null || (pe.PEHeaders.CoffHeader.Characteristics & Characteristics.ExecutableImage) == 0)
                 return null;
             var version = ReadVersionResource(stream, pe.PEHeaders, header.ResourceTableDirectory);
-            if (version is { Vendor: null })
-                version = version with { Vendor = ReadEmbeddedSigner(stream, header.CertificateTableDirectory) };
+            if (version is not null)
+            {
+                var signer = ReadEmbeddedSigner(stream, header.CertificateTableDirectory);
+                version = version with { Vendor = version.Vendor ?? signer, Signer = signer };
+            }
             return version;
         }
         catch (Exception ex) when (ex is BadImageFormatException or EndOfStreamException or BudgetExceededException
@@ -156,7 +162,7 @@ internal sealed class PeVersionInfoReader : IPeVersionInfoReader
                 cms.SignerInfos[0].Certificate?.GetNameInfo(
                     System.Security.Cryptography.X509Certificates.X509NameType.SimpleName, forIssuer: false);
         }
-        catch (Exception ex) when (ex is CryptographicException or EndOfStreamException)
+        catch (Exception ex) when (ex is CryptographicException or EndOfStreamException or BudgetExceededException)
         {
             return null;
         }

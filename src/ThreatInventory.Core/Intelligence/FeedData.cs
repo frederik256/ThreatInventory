@@ -41,6 +41,11 @@ internal static class FeedData
     internal static FeedFreshness Freshness(this FeedCacheEntry snapshot, DateTimeOffset? published) =>
         new(snapshot.FeedName, snapshot.RetrievedAtUtc) { PublishedAtUtc = published ?? snapshot.LastModifiedUtc };
 
-    internal static string FindingKey(string appId, FindingType type, string? reference = null) =>
-        reference is null ? $"intel:{type}:{appId}" : $"intel:{type}:{reference}:{appId}";
+    internal static string FindingKey(string appId, FindingType type, string? reference = null,
+        string? affectedVersion = null)
+    {
+        var key = reference is null ? $"{type}:{appId}" : $"{type}:{reference}:{appId}";
+        return affectedVersion is null ? $"intel:{key}" :
+            $"intel:version:{Uri.EscapeDataString(ProductIdentity.VersionKey(affectedVersion))}:{key}";
+    }
 }

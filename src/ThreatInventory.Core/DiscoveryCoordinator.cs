@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Control;
+using ThreatInventory.Core.Intelligence;
 using ThreatInventory.Core.Models;
 
 namespace ThreatInventory.Core;
@@ -168,8 +169,8 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
     {
         var knownVendors = previous.Where(app => !string.IsNullOrWhiteSpace(app.Vendor))
             .ToLookup(app => NormalizeProduct(app.ProductName), StringComparer.Ordinal);
-        return apps
-            .Where(app => !string.IsNullOrWhiteSpace(app.ProductName) && !string.IsNullOrWhiteSpace(app.InstalledVersion))
+        return ClusterByInstallRoot(apps
+            .Where(app => !string.IsNullOrWhiteSpace(app.ProductName) && !string.IsNullOrWhiteSpace(app.InstalledVersion)))
             .GroupBy(app => NormalizeProduct(app.ProductName), StringComparer.Ordinal)
             .SelectMany(product =>
             {
@@ -202,6 +203,7 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
                 {
                     Id = id,
                     Vendor = preferred.Select(app => app.Vendor).FirstOrDefault(vendor => !string.IsNullOrWhiteSpace(vendor)),
+                    Signer = CommonSigner(preferred),
                     InstallDirectory = preferred.Select(app => app.InstallDirectory)
                         .FirstOrDefault(directory => !string.IsNullOrWhiteSpace(directory)),
                     Evidence = preferred.SelectMany(app => app.Evidence).Distinct()
@@ -210,6 +212,122 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
                         .ThenBy(evidence => evidence.IsFileVersion).ToArray()
                 };
             }).OrderBy(app => app.Id, StringComparer.Ordinal).ToArray();
+    }
+
+    private static IEnumerable<InstalledApp> ClusterByInstallRoot(IEnumerable<InstalledApp> apps)
+    {
+        var sources = apps.ToLookup(app => app.Evidence.Count > 0 &&
+            app.Evidence.All(evidence => evidence.Source == DiscoverySource.FileSystem));
+        var registered = sources[false].ToArray();
+        var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var roots = registered.Select((app, index) => (Root: InstallRoot(app.InstallDirectory), Index: index))
+            .Where(entry => entry.Root is not null).ToLookup(entry => entry.Root!, entry => entry.Index, paths);
+        var children = new Dictionary<int, List<InstalledApp>>();
+        var standalone = new List<(string? Root, InstalledApp App)>();
+        foreach (var binary in sources[true])
+        {
+            var directory = FullDirectory(binary.InstallDirectory) ??
+                FullDirectory(Path.GetDirectoryName(binary.Evidence.FirstOrDefault(e => e.Location is not null)?.Location));
+            int? parent = null;
+            var insideRegisteredRoot = false;
+            for (var ancestor = directory; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+            {
+                var candidates = roots[ancestor].ToArray();
+                if (candidates.Length == 0)
+                    continue;
+                insideRegisteredRoot = true;
+                if ((candidates.Length == 1 || candidates.Select(candidate =>
+                    (NormalizeProduct(registered[candidate].ProductName), NormalizeProduct(registered[candidate].Vendor ?? "")))
+                    .Distinct().Count() == 1) && CompatiblePublisher(registered[candidates[0]], binary))
+                    parent = candidates[0];
+                break;
+            }
+            if (parent is { } index)
+            {
+                if (!children.TryGetValue(index, out var group))
+                    children[index] = group = [];
+                group.Add(binary);
+            }
+            else
+                standalone.Add((insideRegisteredRoot ? null : InstallRoot(binary.InstallDirectory), binary));
+        }
+
+        for (var index = 0; index < registered.Length; index++)
+            yield return children.TryGetValue(index, out var group)
+                ? AttachEvidence(registered[index], group, keepVendor: true) : registered[index];
+
+        foreach (var group in standalone.GroupBy(entry => entry.Root, paths))
+        {
+            var files = group.Select(entry => entry.App).ToArray();
+            if (group.Key is null || files.Length == 1 || files.Select(app => NormalizeProduct(app.Vendor ?? ""))
+                .Where(vendor => vendor.Length > 0).Distinct(StringComparer.Ordinal).Skip(1).Any())
+            {
+                foreach (var file in files)
+                    yield return file;
+                continue;
+            }
+            var preferred = files.OrderByDescending(app =>
+                    paths.Equals(Path.GetFileName(group.Key), app.ProductName))
+                .ThenBy(app => app.ProductName, StringComparer.Ordinal).ThenBy(app => app.Id, StringComparer.Ordinal).First();
+            yield return AttachEvidence(preferred, files.Where(app => !ReferenceEquals(app, preferred)), keepVendor: false)
+                with { InstallDirectory = group.Key };
+        }
+    }
+
+    private static bool CompatiblePublisher(InstalledApp parent, InstalledApp binary)
+    {
+        var parentPublishers = new[] { parent.Vendor, parent.Signer }.Select(FuzzyProductMatcher.Publisher)
+            .Where(name => name.Length > 0).ToArray();
+        var binaryPublishers = new[] { binary.Vendor, binary.Signer }.Select(FuzzyProductMatcher.Publisher)
+            .Where(name => name.Length > 0).ToArray();
+        return parentPublishers.Length == 0 || binaryPublishers.Length == 0 ||
+            parentPublishers.Intersect(binaryPublishers, StringComparer.Ordinal).Any();
+    }
+
+    private static InstalledApp AttachEvidence(InstalledApp app, IEnumerable<InstalledApp> children, bool keepVendor)
+    {
+        var files = children.ToArray();
+        var members = files.Prepend(app).ToArray();
+        return app with
+        {
+            Vendor = keepVendor ? app.Vendor : members.Select(member => member.Vendor)
+                .FirstOrDefault(vendor => !string.IsNullOrWhiteSpace(vendor)),
+            Signer = app.Signer ?? CommonSigner(members),
+            Evidence = app.Evidence.Concat(files.SelectMany(file =>
+                file.Evidence.Any(evidence => evidence.Version == file.InstalledVersion) ? file.Evidence :
+                    file.Evidence.Append(new VersionEvidence(DiscoverySource.FileSystem, file.InstalledVersion)
+                        { Location = file.Evidence[0].Location }))).ToArray()
+        };
+    }
+
+    private static string? CommonSigner(IEnumerable<InstalledApp> apps)
+    {
+        var signers = apps.Select(app => app.Signer).OfType<string>().Where(signer => !string.IsNullOrWhiteSpace(signer))
+            .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        return signers.Length == 1 ? signers[0] : null;
+    }
+
+    private static string? FullDirectory(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory))
+            return null;
+        directory = Environment.ExpandEnvironmentVariables(directory.Trim().Trim('"'));
+        if (!Path.IsPathFullyQualified(directory))
+            return null;
+        try { return Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException) { return null; }
+    }
+
+    private static string? InstallRoot(string? directory)
+    {
+        if (FullDirectory(directory) is not { } root || Path.GetDirectoryName(root) is null)
+            return null;
+        var relative = root[Path.GetPathRoot(root)!.Length..].Replace('\\', '/').ToLowerInvariant();
+        return relative is "program files" or "program files (x86)" or "programdata" or "users" or "windows" or
+            "program files/common files" or "program files (x86)/common files" or "bin" or "sbin" or "lib" or
+            "lib64" or "opt" or "usr" or "usr/bin" or "usr/sbin" or "usr/lib" or "usr/lib64" or "usr/local" or
+            "usr/local/bin" or "usr/local/sbin" or "usr/local/lib" or "home" or "var" or "tmp"
+            ? null : root;
     }
 
     private static string NormalizeProduct(string product)

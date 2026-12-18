@@ -194,6 +194,21 @@ matched LTS cycle rather than the weekly release. CISA KEV enriches matched vuln
 IDs and CVE aliases; KEV alone does not establish that an installed version is
 affected. OSV notices listing upstream CVEs keep the notice as a single finding.
 
+Discovery groups binaries beneath the most specific registered install
+directory, and groups otherwise-unassigned binaries sharing an application
+directory when their publishers do not conflict. Broad container directories
+such as Program Files and `/usr` are not app roots. Findings stay attached to
+the application, but intelligence checks every distinct version reported by
+its registration or binaries.
+
+Intelligence maps normalized names and aliases from endoflife.date and the
+public WinGet community catalog. It uses the recorded publisher or, when
+missing, the embedded signing certificate's subject name to distinguish
+products. It ignores architecture and locale suffixes and can match similar
+name tokens; a generic name needs a matching publisher, and conflicting
+publishers are rejected. An embedded signer name is an identity hint, not
+verification that a binary is trusted.
+
 OSV queries only explicitly approved package coordinates, not arbitrary display
 names, host paths, or the full inventory. Set, for example,
 `Intelligence:OsvPackages:example:Ecosystem=npm` and
@@ -207,10 +222,16 @@ batch failure still prevents OSV-wide resolution. NVD support is not included.
 
 Bulk GET payloads and their HTTP validators are persisted in state for conditional
 requests. The `Intelligence` section configures endpoints (`MozillaUrl`,
-`ChromeUrl`, `EndOfLifeUrl`, `OsvBaseUrl`, `KevUrl`), `RequestTimeout`
+`ChromeUrl`, `EndOfLifeUrl`, `OsvBaseUrl`, `KevUrl`, `WingetCatalogUrl`), `RequestTimeout`
 (20 seconds), `MaxResponseBytes` (8 MiB per response), and
 `EndOfLifeWarningDays` (90). Runs are single-flight, and on-demand scan
 requests are subject to `Schedule:TriggerCooldown` (default: five minutes).
+
+`WingetCatalogUrl` defaults to Microsoft's public HTTPS WinGet source MSIX
+(`https://cdn.winget.microsoft.com/cache/source.msix`). Because that
+package is larger than ordinary feeds, it has its own 64 MiB download limit.
+Only the extracted names and publishers are persisted; the worker checks for
+updates daily and falls back to the last usable catalog when offline.
 
 ## MCP over Streamable HTTP
 

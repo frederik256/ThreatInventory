@@ -119,7 +119,7 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
     }
 
     private static Update Project(Finding finding, InstalledApp app) => new(
-        PublicId(finding.Id), PublicProduct(app.ProductName), PublicVersion(app.InstalledVersion),
+        PublicId(finding.Id), PublicProduct(app.ProductName), PublicVersion(finding.AffectedVersion ?? app.InstalledVersion),
         PublicVersion(finding.RecommendedVersion), finding.Type.ToString(), finding.Severity.ToString(),
         finding.IsKnownExploited, finding.IsApproachingEndOfLife, PublicAdvisory(finding.AdvisoryUrl),
         (finding.CveAliases ?? []).Append(finding.VulnerabilityId)
