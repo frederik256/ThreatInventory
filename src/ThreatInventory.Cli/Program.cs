@@ -64,12 +64,16 @@ var secret = new Command("secret", "Manage stored credentials.");
 var set = new Command("set", "Set or rotate credentials without putting values in command-line arguments.");
 var smtp = new Option<bool>("--smtp-password") { Description = "Set the SMTP password." };
 var mcp = new Option<bool>("--mcp-bearer-token") { Description = "Set the MCP bearer token." };
+var nvd = new Option<bool>("--nvd-api-key") { Description = "Set the optional NVD API key." };
+var clearNvd = new Option<bool>("--clear-nvd-api-key") { Description = "Remove the NVD API key and use public limits." };
 var stdin = new Option<bool>("--from-stdin")
 {
-    Description = "Read one line per selected secret: SMTP password first, then MCP bearer token."
+    Description = "Read one line per selected secret in this order: SMTP password, MCP bearer token, NVD API key."
 };
 set.Options.Add(smtp);
 set.Options.Add(mcp);
+set.Options.Add(nvd);
+set.Options.Add(clearNvd);
 set.Options.Add(stdin);
 set.SetAction((result, token) => RunAsync(result, ct => ReadSecretsAsync(result, ct), token));
 secret.Subcommands.Add(set);
@@ -153,16 +157,22 @@ async Task<ControlRequest> ReadSecretsAsync(ParseResult result, CancellationToke
 {
     var setSmtp = result.GetValue(smtp);
     var setMcp = result.GetValue(mcp);
+    var setNvd = result.GetValue(nvd);
+    var removeNvd = result.GetValue(clearNvd);
     var useStdin = result.GetValue(stdin);
-    if (!setSmtp && !setMcp)
-        throw new CommandInputException("Select --smtp-password, --mcp-bearer-token, or both.");
-    if (!useStdin && (Console.IsInputRedirected || Console.IsErrorRedirected))
+    if (!setSmtp && !setMcp && !setNvd && !removeNvd)
+        throw new CommandInputException("Select at least one secret to set or clear.");
+    if (setNvd && removeNvd)
+        throw new CommandInputException("Select either --nvd-api-key or --clear-nvd-api-key.");
+    if (!useStdin && (setSmtp || setMcp || setNvd) && (Console.IsInputRedirected || Console.IsErrorRedirected))
         throw new CommandInputException("Use --from-stdin when a terminal is not available.");
     var prompt = useStdin ? null : AnsiConsole.Create(new AnsiConsoleSettings { Out = new AnsiConsoleOutput(Console.Error) });
     return new("secret.set")
     {
         SmtpPassword = setSmtp ? await ReadSecretAsync("SMTP password") : null,
-        McpBearerToken = setMcp ? await ReadSecretAsync("MCP bearer token") : null
+        McpBearerToken = setMcp ? await ReadSecretAsync("MCP bearer token") : null,
+        NvdApiKey = setNvd ? await ReadSecretAsync("NVD API key") : null,
+        ClearNvdApiKey = removeNvd
     };
 
     async Task<string> ReadSecretAsync(string label)

@@ -41,17 +41,17 @@ public sealed class FeedHttpClient(HttpClient client, IOptions<ThreatInventoryOp
     internal Task<byte[]> ReadJsonAsync(HttpRequestMessage request, CancellationToken token) =>
         SendAsync(request, (response, ct) => ReadAsync(response, ct, options.Value.Intelligence.MaxResponseBytes), token);
 
-    private async Task<T> SendAsync<T>(HttpRequestMessage request,
-        Func<HttpResponseMessage, CancellationToken, Task<T>> read, CancellationToken token)
+    internal async Task<T> SendAsync<T>(HttpRequestMessage request,
+        Func<HttpResponseMessage, CancellationToken, Task<T>> read, CancellationToken token, TimeSpan? requestTimeout = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(options.Value.Intelligence.RequestTimeout);
+        timeout.CancelAfter(requestTimeout ?? options.Value.Intelligence.RequestTimeout);
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
             .ConfigureAwait(false);
         return await read(response, timeout.Token).ConfigureAwait(false);
     }
 
-    private static async Task<byte[]> ReadAsync(HttpResponseMessage response, CancellationToken token, int cap)
+    internal static async Task<byte[]> ReadAsync(HttpResponseMessage response, CancellationToken token, int cap)
     {
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentLength > cap)
