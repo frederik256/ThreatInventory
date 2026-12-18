@@ -139,7 +139,8 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
         IEnumerable<string> Visit(string path, string physicalPath, int depth)
         {
             token.ThrowIfCancellationRequested();
-            if (policy.IsExcluded(path))
+            if (policy.IsExcluded(path) ||
+                (!ScanPaths.Comparer.Equals(path, physicalPath) && policy.IsExcluded(physicalPath)))
                 yield break;
             FileAttributes attributes;
             try

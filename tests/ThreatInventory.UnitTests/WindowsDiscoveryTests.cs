@@ -186,6 +186,33 @@ public sealed class WindowsDiscoveryTests
     }
 
     [Fact]
+    public async Task ScannerDoesNotTraverseExcludedResolvedDescendantsThroughAllowedLink()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "scan");
+        var link = Path.Combine(root, "link");
+        var target = Path.Combine(Path.GetTempPath(), "target");
+        var excluded = Path.Combine(target, "excluded");
+        var linkedExcluded = Path.Combine(link, "excluded");
+        var linkedGlob = Path.Combine(link, "cache");
+        var included = Path.Combine(link, "included.exe");
+        var files = new ScanFileSystemStub
+        {
+            Directories = [root, link, linkedExcluded, linkedGlob],
+            Links = [link],
+            LinkTargets = new() { [link] = target },
+            Children = new() { [root] = [link], [link] = [included, linkedExcluded, linkedGlob] }
+        };
+        var options = new DiscoveryOptions
+        {
+            ScanRoots = [root], ExcludePaths = [excluded],
+            ExcludeGlobs = [Path.Combine(target, "cache")], SkipReparsePoints = false
+        };
+        var result = await Scanner(files, new PeReaderStub()).ScanSnapshotAsync(options, null, default);
+        Assert.Equal(included, Assert.Single(result.Apps).Id);
+        Assert.Empty(result.UnreadablePaths);
+    }
+
+    [Fact]
     public async Task ScannerReadsDifferentVolumesTogetherButKeepsSameVolumeWorkBounded()
     {
         var root = Path.Combine(Path.GetTempPath(), "discovery");
@@ -244,6 +271,7 @@ public sealed class WindowsDiscoveryTests
         public string[] Unreadable { get; init; } = [];
         public string[] Links { get; init; } = [];
         public Dictionary<string, string[]> Children { get; init; } = new();
+        public Dictionary<string, string> LinkTargets { get; init; } = new();
         public Func<string, string> VolumeFor { get; init; } = _ => "volume";
         public Func<string, Stream> OpenFile { get; init; } = _ => new MemoryStream();
         public string Volume(string path) => VolumeFor(path);
@@ -252,7 +280,8 @@ public sealed class WindowsDiscoveryTests
             Directories.Contains(path) ? FileAttributes.Directory : FileAttributes.Normal;
         public IEnumerable<string> Entries(string path) => Children.GetValueOrDefault(path) ??
             throw new InvalidOperationException("An excluded directory was traversed.");
-        public string? ResolveDirectoryLink(string path) => throw new InvalidOperationException("Followed a reparse point.");
+        public string? ResolveDirectoryLink(string path) => LinkTargets.GetValueOrDefault(path) ??
+            throw new InvalidOperationException("Followed a reparse point.");
         public Stream Open(string path) => OpenFile(path);
     }
 

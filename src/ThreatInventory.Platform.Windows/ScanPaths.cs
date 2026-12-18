@@ -40,7 +40,8 @@ internal sealed class ScanPaths(DiscoveryOptions options)
             return true;
         if (options.ExcludeGlobs.Count == 0)
             return false;
-        foreach (var root in _roots.Where(root => Contains(root, path)))
+        var matchingRoots = _roots.Where(root => Contains(root, path));
+        foreach (var root in matchingRoots.DefaultIfEmpty(Path.GetPathRoot(path)!))
             for (var item = path; item is not null && Contains(root, item); item = Path.GetDirectoryName(item))
             {
                 var relative = Path.GetRelativePath(root, item).Replace('\\', '/');
@@ -59,5 +60,4 @@ internal sealed class ScanPaths(DiscoveryOptions options)
     }
 
     internal bool IsInScope(string path) => _roots.Any(root => Contains(root, path)) && !IsExcluded(path);
-
 }
