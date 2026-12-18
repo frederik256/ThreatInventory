@@ -263,6 +263,33 @@ public sealed class ProductCatalogTests
     }
 
     [Fact]
+    public async Task ResolvesOldUpdateFindingWhenLifecycleFeedRetiresTheLastSupportedRelease()
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        var retired = false;
+        using var http = new FeedHttpClient(new HttpClient(new Handler(_ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(retired
+                ? """{"result":[{"name":"widgetforge","releases":[{"name":"1","isEol":true,"latest":{"name":"1.1"}},{"name":"2","isEol":true,"latest":{"name":"2.0"}}]}]}"""
+                : """{"result":[{"name":"widgetforge","releases":[{"name":"1","latest":{"name":"1.1"}},{"name":"2","latest":{"name":"2.0"}}]}]}""")
+        })), settings, time);
+        var store = new Store { State = new() { Apps = [new("widget", "WidgetForge", "1.0")] } };
+        var engine = new IntelligenceEngine(store, [new EndOfLifeFeed(http, settings, time)], time,
+            NullLogger<IntelligenceEngine>.Instance);
+        await engine.RunAsync();
+        Assert.Equal(FindingStatus.Active, Assert.Single(store.State.Findings).Status);
+        retired = true;
+
+        await engine.RunAsync();
+
+        Assert.Equal(FindingStatus.Resolved, Assert.Single(store.State.Findings, item => item.Type == FindingType.Outdated).Status);
+        var eol = Assert.Single(store.State.Findings, item => item.Type == FindingType.EndOfLife);
+        Assert.Equal(FindingStatus.Active, eol.Status);
+        Assert.Null(eol.RecommendedVersion);
+    }
+
+    [Fact]
     public async Task WingetAliasesBridgeToCachedLifecycleProductsAndOfflineFallback()
     {
         var settings = Options.Create(new ThreatInventoryOptions());

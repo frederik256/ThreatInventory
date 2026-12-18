@@ -152,6 +152,31 @@ public sealed class IntelligenceTests
         Assert.Equal("2.0", Assert.Single(store.State.Findings, finding => finding.Status == FindingStatus.Active).AffectedVersion);
     }
 
+    [Fact]
+    public async Task ResolvesOutdatedSecondaryFindingWhenItsVersionBecomesPrimary()
+    {
+        var app = new InstalledApp("suite", "Example Suite", "3.0")
+        {
+            Evidence = [new(DiscoverySource.FileSystem, "1.0")]
+        };
+        var store = new MemoryStore { State = new() { Apps = [app] } };
+        var now = DateTimeOffset.UnixEpoch;
+        var feed = new VendorFeed("updates", (_, _) => Task.FromResult(new IntelligenceFeedResult([], null)
+        {
+            Releases = [new("example-suite", "3.0", new("updates", now), true, null)]
+        }));
+        var engine = Engine(store, feed);
+        await engine.RunAsync();
+        var secondary = Assert.Single(store.State.Findings);
+        Assert.Equal("1.0", secondary.AffectedVersion);
+        store.State = StateReconciler.ReconcileFullDiscovery(store.State, [app with { InstalledVersion = "v1.0" }], now);
+
+        await engine.RunAsync();
+
+        Assert.Equal(FindingStatus.Resolved, Assert.Single(store.State.Findings, item => item.Id == secondary.Id).Status);
+        Assert.Null(Assert.Single(store.State.Findings, item => item.Status == FindingStatus.Active).AffectedVersion);
+    }
+
     [Theory]
     [InlineData(FindingType.Vulnerability, "ADV", "intel:Vulnerability:ADV:suite")]
     [InlineData(FindingType.EndOfLife, null, "intel:EndOfLife:suite")]
