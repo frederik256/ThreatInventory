@@ -137,6 +137,34 @@ public sealed class NvdIntelligenceTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VersionedLibreOfficeDisplayNameUsesActualLifecycleCoverage(bool releaseCovered)
+    {
+        const string criteria = "cpe:2.3:a:libreoffice:libreoffice:7.6.4.1:*:*:*:*:*:*:*";
+        var clock = new TestClock();
+        var options = Options.Create(new ThreatInventoryOptions { Intelligence = new() { EnableNvd = true } });
+        using var http = new FeedHttpClient(new HttpClient(new Fixture()), options, clock);
+        var index = new NvdIndex(Path.Combine(_directory, "nvd.json"), new FilePermissionEnforcer());
+        await index.SaveAsync(new(NvdIndex.Version, CpeDesktopIdentity.MappingRevision, clock.Now, clock.Now,
+            new() { [Cve] = new(Cve, clock.Now, false, Config(criteria), 6) }), default);
+        var nvd = new NvdFeed(new NvdSync(http, new EmptySecrets(), index, clock), options.Value.Intelligence);
+        var store = new MemoryStore(new()
+        {
+            Apps = [new("office", "LibreOffice 7.6.4.1", "7.6.4.1") { Vendor = "The Document Foundation" }]
+        });
+        var engine = new IntelligenceEngine(store, releaseCovered ? [new EndOfLifeFeed(http, options, clock)] : [],
+            clock, NullLogger<IntelligenceEngine>.Instance, nvd: nvd);
+
+        await engine.RunAsync();
+        var findings = store.State.Findings.Where(finding => finding.Freshness?.FeedName == NvdFeed.FeedName);
+        if (releaseCovered)
+            Assert.Equal("libreoffice", Assert.Single(findings).MatchedProductKey);
+        else
+            Assert.Empty(findings);
+    }
+
+    [Theory]
     [InlineData(false, true, false)]
     [InlineData(true, false, false)]
     [InlineData(true, true, true)]
@@ -185,6 +213,7 @@ public sealed class NvdIntelligenceTests : IDisposable
             var body = request.RequestUri?.Host switch
             {
                 "versionhistory.googleapis.com" => """{"releases":[{"version":"120.0"}]}""",
+                "endoflife.date" => """{"result":[{"name":"libreoffice","label":"LibreOffice","aliases":[],"releases":[]}]}""",
                 "www.cisa.gov" => $$"""{"vulnerabilities":[{"cveID":"{{Cve}}"}]}""",
                 _ => null
             };
