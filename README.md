@@ -202,6 +202,8 @@ change the listener.
 Generate a high-entropy token (for example, 32 random bytes encoded as 64 hex
 characters). Run `threatinv secret set --mcp-bearer-token` as an administrator
 to save it in the protected store without changing the existing SMTP password.
+The CLI rejects tokens outside 32–512 characters or containing anything other
+than ASCII letters, digits, and `-_.~+/=`.
 For systemd `LoadCredential`, use `mcpBearerToken` at the
 credential source. The worker reads the protected token at startup; restart
 after provisioning or rotation. A missing or invalid token leaves MCP off.

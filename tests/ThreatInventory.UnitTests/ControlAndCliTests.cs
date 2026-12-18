@@ -137,7 +137,8 @@ public sealed class ControlAndCliTests
         Assert.False((await fixture.Send("secret.set")).Ok);
 
         var first = new ControlRequest("secret.set") { SmtpPassword = "smtp-test-value" };
-        var second = new ControlRequest("secret.set") { McpBearerToken = "mcp-test-value" };
+        const string bearerToken = "mcp-test-value-with-enough-characters";
+        var second = new ControlRequest("secret.set") { McpBearerToken = bearerToken };
         var results = await Task.WhenAll(fixture.Handler.HandleAsync(first), fixture.Handler.HandleAsync(second));
         Assert.All(results, result =>
         {
@@ -145,7 +146,7 @@ public sealed class ControlAndCliTests
             Assert.DoesNotContain("-test-value", JsonSerializer.Serialize(result, Json));
         });
         Assert.Equal("smtp-test-value", fixture.Secrets.Secrets.SmtpPassword);
-        Assert.Equal("mcp-test-value", fixture.Secrets.Secrets.McpBearerToken);
+        Assert.Equal(bearerToken, fixture.Secrets.Secrets.McpBearerToken);
         Assert.Equal(Now, fixture.Secrets.Secrets.UpdatedAtUtc);
 
         fixture.Options.Value.Schedule.IntelInterval = TimeSpan.Zero;
@@ -156,6 +157,32 @@ public sealed class ControlAndCliTests
         Assert.DoesNotContain("-test-value", config.GetRawText());
         fixture.Secrets.ReadOnly = true;
         Assert.Contains("read-only", (await fixture.Handler.HandleAsync(first)).Error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("too-short")]
+    [InlineData("invalid-mcp-token-with-a-space here")]
+    public async Task SecretRotationRejectsInvalidMcpTokenWithoutPersistingEitherSecret(string invalidToken)
+    {
+        using var fixture = new Fixture();
+        var previous = new ControlRequest("secret.set")
+        {
+            SmtpPassword = "previous-password",
+            McpBearerToken = "previous-mcp-token-with-enough-characters"
+        };
+        Assert.True((await fixture.Handler.HandleAsync(previous)).Ok);
+        var stored = fixture.Secrets.Secrets;
+
+        var result = await fixture.Handler.HandleAsync(previous with
+        {
+            SmtpPassword = "replacement-password",
+            McpBearerToken = invalidToken
+        });
+
+        Assert.False(result.Ok);
+        Assert.Contains("MCP bearer token", result.Error);
+        Assert.Same(stored, fixture.Secrets.Secrets);
     }
 
     [Theory]

@@ -150,7 +150,11 @@ public sealed class CliControlE2ETests
 
                 var config = await RunJsonAsync("config");
                 Assert.False(config.GetProperty("hasSmtpPassword").GetBoolean());
-                const string input = "smtp-fixture-password\nmcp-fixture-token\n";
+                var invalidToken = await RunCliAsync("invalid-token\n", "secret", "set", "--mcp-bearer-token", "--from-stdin", "--json");
+                Assert.Equal(1, invalidToken.ExitCode);
+                Assert.Contains("MCP bearer token", JsonSerializer.Deserialize<JsonElement>(invalidToken.Output).GetProperty("error").GetString());
+                Assert.DoesNotContain("invalid-token", invalidToken.Output + invalidToken.Error);
+                const string input = "smtp-fixture-password\nmcp-fixture-token-only-for-this-test\n";
                 var rotation = await RunCliAsync(input, "secret", "set", "--smtp-password", "--mcp-bearer-token", "--from-stdin", "--json");
                 Assert.Equal(0, rotation.ExitCode);
                 Assert.Contains("updatedAtUtc", rotation.Output);

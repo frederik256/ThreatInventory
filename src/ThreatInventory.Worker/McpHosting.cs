@@ -17,6 +17,7 @@ using ThreatInventory.Core;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Intelligence;
+using ThreatInventory.Core.Secrets;
 
 namespace ThreatInventory.Worker;
 
@@ -185,15 +186,15 @@ internal sealed class McpBearerToken
 
     private McpBearerToken(byte[] digest) => _digest = digest;
 
-    public static McpBearerToken? Create(string? token) => token is { Length: >= 32 and <= 512 } &&
-        token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '~' or '+' or '/' or '=')
+    public static McpBearerToken? Create(string? token) => token is not null && McpBearerTokenFormat.IsValid(token)
             ? new(Digest(token.AsSpan())) : null;
 
     public bool Matches(HttpContext context)
     {
         var values = context.Request.Headers.Authorization;
         return values.Count == 1 &&
-            values[0] is { Length: <= 512 + 7 } value && value.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) &&
+            values[0] is { Length: <= McpBearerTokenFormat.MaxLength + 7 } value &&
+            value.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) &&
             CryptographicOperations.FixedTimeEquals(_digest, Digest(value.AsSpan(Prefix.Length)));
     }
 
