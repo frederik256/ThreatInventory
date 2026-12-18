@@ -12,9 +12,9 @@ with a service and CI scaffold; it does not yet perform inventory scans.
   when launched by them, or runs in the console for development.
 - `tests/ThreatInventory.UnitTests`: xUnit tests of worker lifecycle and core behavior.
 - `tests/ThreatInventory.IntegrationTests`: xUnit tests with
-  [Testcontainers for .NET](https://dotnet.testcontainers.org/). The initial
-  smoke test reaches an HTTP dependency in a disposable nginx container; nginx
-  is not an application dependency.
+  [Testcontainers for .NET](https://dotnet.testcontainers.org/). Tests use nginx
+  for an HTTP smoke test and Mailpit for SMTP delivery; neither is an application
+  dependency.
 - `tests/ThreatInventory.E2ETests`: xUnit smoke test that launches the built
   worker as a separate process and verifies startup. It runs without Docker
   because the worker has no external dependencies yet.
@@ -41,20 +41,48 @@ at the credential source rather than through the store.
 
 ## Action-only SMTP alerts
 
-Set `ThreatInventory:Smtp:Host`, `Port`, `From` and `To` to enable SMTP.
+Configure the `ThreatInventory:Smtp` section to enable alerts. With no `Host`,
+SMTP is disabled.
+
+```json
+{
+  "ThreatInventory": {
+    "Smtp": {
+      "Host": "smtp.example.net",
+      "Port": 587,
+      "UseTls": true,
+      "From": "alerts@example.net",
+      "To": ["admin@example.net"],
+      "Username": "threatinventory",
+      "MinimumVulnerabilitySeverity": "High"
+    }
+  }
+}
+```
+
 TLS is mandatory: port 465 uses implicit TLS; other ports require STARTTLS.
-For authenticated relays, set `Username` in the SMTP settings and provision
-`SmtpPassword` through the secrets store, not through configuration.
+Omit `Username` for a relay that does not require authentication.
+
+For an authenticated relay, provision `SmtpPassword` in the secrets store;
+do not put it in application settings or pass it on the command line. In an
+admin provisioning utility, resolve `ISecretsStore` using the service's storage
+configuration. Load the current secrets and save a new `ThreatInventorySecrets`
+with the new `SmtpPassword` and the existing `McpBearerToken`. The store handles
+DPAPI on Windows and file permissions on Linux. If using systemd
+`LoadCredential`, instead set `smtpPassword` in the versioned secrets JSON at
+the credential source and restart the service.
 
 Alerts cover new or escalated vulnerabilities at or above
 `Smtp:MinimumVulnerabilitySeverity` (default `High`), known exploited
 vulnerabilities regardless of severity, expired software support, and overdue
-updates flagged for manual intervention. No all-clear or routine messages are
-sent. The message includes only the actionable products, versions and finding
-categories. Successful sends are recorded in `state.json` by finding ID, and
-each attempt is capped at 25 findings, with at least five minutes between
-attempts. A failed send is eligible on a later pass. A crash or state write
-failure between SMTP acceptance and recording the receipt can cause a resend.
+updates flagged for manual intervention. No all-clear, no-change, or routine
+digest emails are sent. The message includes only the actionable products,
+versions and finding categories. Receipts in `state.json` deduplicate
+successful sends by finding ID across restarts. Newly reported exploitation
+or a qualifying severity escalation can trigger another alert. Each attempt
+is capped at 25 findings, with at least five minutes between attempts. A failed
+send is eligible on a later pass. A crash or state write failure between SMTP
+acceptance and recording the receipt can cause a resend.
 
 The intelligence scheduler should call `ActionEmailAlerts.ProcessAsync`
 after committing each evaluation. Update individual sections of local state
@@ -71,6 +99,13 @@ dotnet build ThreatInventory.sln --configuration Release
 dotnet test tests/ThreatInventory.UnitTests --configuration Release --no-build
 dotnet test tests/ThreatInventory.IntegrationTests --configuration Release --no-build
 dotnet test tests/ThreatInventory.E2ETests --configuration Release --no-build
+```
+
+To run only the authenticated STARTTLS and deduplication test against a disposable
+Mailpit container:
+
+```sh
+dotnet test tests/ThreatInventory.IntegrationTests --configuration Release --filter FullyQualifiedName~SmtpAlertTests
 ```
 
 GitHub Actions builds and runs unit tests on Windows and Ubuntu for pull
