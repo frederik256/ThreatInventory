@@ -124,6 +124,7 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             var completed = clock.GetUtcNow();
             var previous = state.DiscoveryManifest ?? new ScanManifest();
             var unreadablePaths = files?.UnreadablePaths ?? [];
+            var unreadableExactPaths = unreadablePaths.ToHashSet(StringComparer.Ordinal);
             var prunedPaths = (files?.PrunedPaths ?? [])
                 .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             string[] caseAmbiguousPaths = [];
@@ -141,6 +142,8 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             bool FileWasNotCovered(string path)
             {
                 if (files is null)
+                    return true;
+                if (unreadableExactPaths.Contains(path) || caseAmbiguousPaths.Contains(path, StringComparer.OrdinalIgnoreCase))
                     return true;
                 if (!unreadablePaths.Any(unreadable => Contains(unreadable, path, StringComparison.Ordinal)) &&
                     !caseAmbiguousPaths.Any(unreadable => Contains(unreadable, path, StringComparison.OrdinalIgnoreCase)))

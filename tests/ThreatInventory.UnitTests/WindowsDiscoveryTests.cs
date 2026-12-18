@@ -415,6 +415,50 @@ public sealed class WindowsDiscoveryTests
     }
 
     [Fact]
+    public async Task UnreadablePreferredAnchorIsRetainedWhenFallbackPrunesFolder()
+    {
+        var directory = Directory.CreateTempSubdirectory("threatinventory-");
+        try
+        {
+            var root = directory.FullName;
+            var folder = Path.Combine(root, "Editor");
+            var preferred = Path.Combine(folder, "Editor.exe");
+            var fallback = Path.Combine(folder, "helper.exe");
+            var unreadable = false;
+            var files = new ScanFileSystemStub
+            {
+                Directories = [root, folder],
+                Children = new() { [root] = [folder], [folder] = [fallback, preferred] },
+                OpenFile = path => unreadable && path == preferred
+                    ? throw new UnauthorizedAccessException() : new MemoryStream()
+            };
+            var store = new JsonStateStore(Path.Combine(root, "state.json"), new FilePermissionEnforcer());
+            var options = Options.Create(new ThreatInventoryOptions { Discovery = new DiscoveryOptions { ScanRoots = [root] } });
+
+            var original = Assert.Single(await Scan());
+            Assert.Equal(preferred, original.App.Id);
+            unreadable = true;
+            var withFallback = await Scan();
+            Assert.Equal(original.App.InstalledVersion,
+                Assert.Single(withFallback, entry => entry.App.Id == preferred).App.InstalledVersion);
+            Assert.Equal(original.Binary, Assert.Single(withFallback, entry => entry.App.Id == preferred).Binary);
+            Assert.Contains(withFallback, entry => entry.App.Id == fallback);
+
+            files.Children[folder] = [fallback];
+            Assert.Equal(fallback, Assert.Single(await Scan()).App.Id);
+
+            async Task<IReadOnlyList<ScanManifestEntry>> Scan()
+            {
+                var coordinator = new DiscoveryCoordinator([], [Scanner(files, new PeReaderStub())], store, options,
+                    TimeProvider.System, NullLogger<DiscoveryCoordinator>.Instance);
+                Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+                return (await store.LoadAsync()).DiscoveryManifest!.Entries;
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task AppFirstScansRetirePrunedEntriesAndTrackAnchorChangesAndRemovals()
     {
         var directory = Directory.CreateTempSubdirectory("threatinventory-");
