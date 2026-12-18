@@ -1,7 +1,8 @@
 # ThreatInventory
 
 ThreatInventory is a C# worker service targeting .NET 10 LTS. It discovers installed
-software and portable binaries on Windows and stores inventory locally.
+software and portable binaries on Windows, evaluates the local inventory for
+vulnerabilities and end-of-life software, and sends actionable SMTP alerts when configured.
 
 ## Layout
 
@@ -15,11 +16,10 @@ software and portable binaries on Windows and stores inventory locally.
 - `tests/ThreatInventory.UnitTests`: xUnit tests of worker lifecycle and core behavior.
 - `tests/ThreatInventory.IntegrationTests`: xUnit tests with
   [Testcontainers for .NET](https://dotnet.testcontainers.org/). Tests use nginx
-  for an HTTP smoke test and Mailpit for SMTP delivery; neither is an application
-  dependency.
+  for an HTTP smoke test, WireMock for intelligence feeds, and Mailpit for SMTP
+  delivery. None is an application dependency.
 - `tests/ThreatInventory.E2ETests`: xUnit smoke test that launches the built
-  worker as a separate process and verifies startup. It runs without Docker
-  because the worker has no external dependencies yet.
+  worker as a separate process and verifies startup without Docker.
 
 ## Core configuration and storage
 
@@ -30,7 +30,9 @@ MCP, and local control. Windows discovery runs at startup and on
 `Schedule:FullDiscoveryInterval` (default: one day). Registry, Windows Event Log,
 and filesystem changes trigger debounced, incremental discovery between full scans.
 If filesystem notifications overflow, the worker rescans the configured roots.
-Linux discovery, vulnerability checks, and endpoints are not yet implemented.
+The intelligence scheduler evaluates the inventory already in local state. On a
+fresh installation, discovery must populate inventory before intelligence can
+evaluate it. Linux discovery and the MCP endpoint are not yet implemented.
 
 On Windows, set `Discovery:ScanRoots` to a list of fully qualified directories,
 including roots on different drives if needed. The system Windows directory is
@@ -102,9 +104,38 @@ is capped at 25 findings, with at least five minutes between attempts. A failed
 send is eligible on a later pass. A crash or state write failure between SMTP
 acceptance and recording the receipt can cause a resend.
 
-The intelligence scheduler should call `ActionEmailAlerts.ProcessAsync`
-after committing each evaluation. Update individual sections of local state
-through `IStateStore.UpdateAsync` to preserve receipts and concurrent changes.
+The intelligence scheduler processes alerts after saving each evaluation. It
+uses `IStateStore.UpdateAsync` to preserve alert receipts and concurrent changes.
+
+## Batch intelligence
+
+At startup and every two hours by default, the worker evaluates the persisted
+inventory and records vulnerable, end-of-life (including approaching EOL), and
+outdated versions in local state. Vendor release metadata (Mozilla Firefox and
+Google Chrome for the host platform) wins against comparable open metadata unless a newer
+publication is available. The endoflife.date bulk snapshot also covers products
+identified by catalog names or aliases; Jenkins LTS is compared with its
+matched LTS cycle rather than the weekly release. CISA KEV enriches matched vulnerability
+IDs and CVE aliases; KEV alone does not establish that an installed version is
+affected. OSV notices listing upstream CVEs keep the notice as a single finding.
+
+OSV queries only explicitly approved package coordinates, not arbitrary display
+names, host paths, or the full inventory. Set, for example,
+`Intelligence:OsvPackages:example:Ecosystem=npm` and
+`Intelligence:OsvPackages:example:Name=example` for an installed product
+canonically named `example`. Queries are deduplicated and sent in batches;
+OSV returns IDs from the batch API. Each scan fetches details for up to 128
+distinct matches; additional matches still produce findings, but may lack a
+fixed version, CVE aliases, or advisory-specific severity. Incomplete advisory
+details only prevent stale-finding resolution for the affected apps; an OSV
+batch failure still prevents OSV-wide resolution. NVD support is not included.
+
+Bulk GET payloads and their HTTP validators are persisted in state for conditional
+requests. The `Intelligence` section configures endpoints (`MozillaUrl`,
+`ChromeUrl`, `EndOfLifeUrl`, `OsvBaseUrl`, `KevUrl`), `RequestTimeout`
+(20 seconds), `MaxResponseBytes` (8 MiB per response), and
+`EndOfLifeWarningDays` (90). Runs are single-flight; the internal trigger uses
+`Schedule:TriggerCooldown` and is not remotely exposed in this phase.
 
 ## Build and test locally
 
@@ -127,6 +158,7 @@ dotnet test tests/ThreatInventory.IntegrationTests --configuration Release --fil
 ```
 
 GitHub Actions builds and runs unit tests on Windows and Ubuntu for pull
-requests and pushes to `main`. Integration tests run on Ubuntu because the
-GitHub-hosted Windows runners do not support Linux containers. End-to-end tests
-run in a separate Ubuntu job. Each job uploads its TRX test results.
+requests and pushes to `main`. Ubuntu runs the full Testcontainers integration
+suite; Windows runs the same intelligence HTTP tests against standalone WireMock
+because GitHub-hosted Windows runners do not support Linux containers. End-to-end
+tests run in a separate Ubuntu job. Each job uploads its TRX test results.

@@ -1,4 +1,5 @@
 using ThreatInventory.Core.Models;
+using ThreatInventory.Core.Intelligence;
 
 namespace ThreatInventory.Core.Abstractions;
 
@@ -10,7 +11,15 @@ public interface IIntelligenceFeed
         CancellationToken cancellationToken = default);
 }
 
-public sealed record IntelligenceFeedResult(IReadOnlyList<Finding> Findings, FeedCacheEntry? Cache);
+public interface IVendorReleaseFeed : IIntelligenceFeed;
+
+public sealed record IntelligenceFeedResult(IReadOnlyList<Finding> Findings, FeedCacheEntry? Cache)
+{
+    public IReadOnlyList<ProductRelease> Releases { get; init; } = [];
+    public IReadOnlySet<string> KnownExploitedCves { get; init; } = new HashSet<string>();
+    public bool IsComplete { get; init; } = true;
+    public IReadOnlySet<string>? IncompleteAppIds { get; init; }
+}
 
 public interface IEmailNotifier
 {

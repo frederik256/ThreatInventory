@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using ThreatInventory.Core;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Intelligence;
 using ThreatInventory.Core.Models;
 using ThreatInventory.Platform.Windows;
 using Xunit;
@@ -42,6 +43,38 @@ public sealed class DiscoveryCoordinatorTests
         Assert.Equal(2, scanner.Calls);
         await worker.StopAsync(timeout.Token);
         Assert.True(worker.ExecuteTask!.IsCanceled);
+    }
+
+    [Fact]
+    public async Task IntelligenceDoesNotRestoreFindingsForAppsRemovedDuringItsRun()
+    {
+        var registry = new Collector { Snapshot = [App(DiscoverySource.Registry, "Editor", "1.2")] };
+        var store = new StateStore();
+        var clock = new Clock();
+        var coordinator = Coordinator(registry, new Scanner(), store, clock);
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        var installed = Assert.Single(store.State.Apps);
+        store.State = WithFinding(store.State, installed.Id);
+
+        var feed = new BlockingFeed();
+        var engine = new IntelligenceEngine(store, [feed], clock, NullLogger<IntelligenceEngine>.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var pending = engine.RunAsync(timeout.Token);
+        await feed.Started.Task.WaitAsync(timeout.Token);
+
+        registry.Snapshot = [];
+        await coordinator.ApplyInstallChangesAsync([new("", true) { Source = DiscoverySource.Registry }], timeout.Token);
+        feed.Result.SetResult(new IntelligenceFeedResult(
+            [new("new-finding", installed.Id, FindingType.Vulnerability, FindingSeverity.High)], null));
+        await pending;
+
+        Assert.Empty(store.State.Apps);
+        Assert.Empty(store.State.Snoozes);
+        var historical = Assert.Single(store.State.Findings);
+        Assert.Equal("finding", historical.Id);
+        Assert.Equal(FindingStatus.Resolved, historical.Status);
+        Assert.NotNull(store.State.LastDiscoveryScanUtc);
+        Assert.NotNull(store.State.LastIntelScanUtc);
     }
 
     [Fact]
@@ -310,6 +343,20 @@ public sealed class DiscoveryCoordinatorTests
         }
         public async Task<IReadOnlyList<InstalledApp>> CollectAsync(CancellationToken cancellationToken = default) =>
             await TryCollectSnapshotAsync(cancellationToken) ?? [];
+    }
+
+    private sealed class BlockingFeed : IIntelligenceFeed
+    {
+        public string Name => "test";
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<IntelligenceFeedResult> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IntelligenceFeedResult> QueryAsync(IReadOnlyList<InstalledApp> apps, FeedCacheEntry? cache,
+            CancellationToken cancellationToken = default)
+        {
+            Started.SetResult();
+            return Result.Task.WaitAsync(cancellationToken);
+        }
     }
 
     private sealed class Scanner : IScopedFileSystemScanner

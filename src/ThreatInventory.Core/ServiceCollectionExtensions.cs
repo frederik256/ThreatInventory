@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Alerts;
 using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Intelligence;
 using ThreatInventory.Core.Secrets;
 using ThreatInventory.Core.State;
 
@@ -59,7 +60,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IEmailNotifier, MailKitEmailNotifier>();
         services.TryAddSingleton<ActionEmailAlerts>();
 
-        return services;
+        return services.AddThreatInventoryIntelligence();
     }
 
     private static ThreatInventoryOptions GetOptions(IServiceProvider provider) =>
