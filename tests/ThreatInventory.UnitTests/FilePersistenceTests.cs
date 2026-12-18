@@ -61,9 +61,11 @@ public sealed class FilePersistenceTests : IDisposable
         Assert.Equal(state.Snoozes, loaded.Snoozes);
         Assert.Equal(state.FeedCache, loaded.FeedCache);
 
+        var previous = await File.ReadAllBytesAsync(StatePath);
         await store.SaveAsync(new());
         Assert.Empty((await store.LoadAsync()).Apps);
-        Assert.Equal(StatePath, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(StatePath)!)));
+        Assert.Equal(previous, await File.ReadAllBytesAsync(StatePath + ".bak"));
+        Assert.Equal(2, Directory.GetFiles(Path.GetDirectoryName(StatePath)!).Length);
     }
 
     [Fact]
@@ -76,6 +78,21 @@ public sealed class FilePersistenceTests : IDisposable
         await Assert.ThrowsAsync<NotSupportedException>(() => failingStore.SaveAsync(new()));
 
         Assert.Single((await store.LoadAsync()).Apps);
+        Assert.Equal(StatePath, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(StatePath)!)));
+    }
+
+    [Fact]
+    public async Task MismatchedReadBackLeavesStateUntouched()
+    {
+        var store = new JsonStateStore(StatePath, _permissions);
+        await store.SaveAsync(new() { Apps = [new("app", "Editor", "1.0")] });
+        var before = await File.ReadAllBytesAsync(StatePath);
+
+        var corruptingStore = new JsonStateStore(StatePath, new CorruptingWriter(_permissions));
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => corruptingStore.SaveAsync(new()));
+
+        Assert.Contains("did not match the intended contents", error.Message);
+        Assert.Equal(before, await File.ReadAllBytesAsync(StatePath));
         Assert.Equal(StatePath, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(StatePath)!)));
     }
 
@@ -94,7 +111,9 @@ public sealed class FilePersistenceTests : IDisposable
         });
 
         await Task.WhenAll(operations);
-        Assert.Equal(StatePath, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(StatePath)!)));
+        Assert.True(File.Exists(StatePath));
+        Assert.True(File.Exists(StatePath + ".bak"));
+        Assert.Equal(2, Directory.GetFiles(Path.GetDirectoryName(StatePath)!).Length);
     }
 
     [Theory]
@@ -115,14 +134,33 @@ public sealed class FilePersistenceTests : IDisposable
         var store = CreateSecretsStore();
         var now = DateTimeOffset.UtcNow;
         await store.SaveAsync(new() { SmtpPassword = "old-password", McpBearerToken = "old-token" });
+        var previous = await File.ReadAllBytesAsync(SecretsPath);
         await store.SaveAsync(new() { McpBearerToken = "new-token", UpdatedAtUtc = now });
         var loaded = await store.LoadAsync();
 
         Assert.Null(loaded.SmtpPassword);
         Assert.Equal("new-token", loaded.McpBearerToken);
         Assert.Equal(now, loaded.UpdatedAtUtc);
-        Assert.Equal(SecretsPath, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(SecretsPath)!)));
+        Assert.Equal(previous, await File.ReadAllBytesAsync(SecretsPath + ".bak"));
+        Assert.Equal(2, Directory.GetFiles(Path.GetDirectoryName(SecretsPath)!).Length);
         await Assert.ThrowsAsync<InvalidDataException>(() => store.SaveAsync(new() { SchemaVersion = 42 }));
+    }
+
+    [Fact]
+    public async Task FailedSecretsReadBackLeavesLiveAndBackupUntouched()
+    {
+        var store = CreateSecretsStore();
+        await store.SaveAsync(new() { McpBearerToken = "old-token" });
+        await store.SaveAsync(new() { McpBearerToken = "current-token" });
+        var liveBefore = await File.ReadAllBytesAsync(SecretsPath);
+        var backupBefore = await File.ReadAllBytesAsync(SecretsPath + ".bak");
+
+        var failingStore = new FileSecretsStore(SecretsPath, new UnreadableSecretsProtector(), _permissions);
+        await Assert.ThrowsAsync<CryptographicException>(() => failingStore.SaveAsync(new() { McpBearerToken = "new-token" }));
+
+        Assert.Equal(liveBefore, await File.ReadAllBytesAsync(SecretsPath));
+        Assert.Equal(backupBefore, await File.ReadAllBytesAsync(SecretsPath + ".bak"));
+        Assert.Equal(2, Directory.GetFiles(Path.GetDirectoryName(SecretsPath)!).Length);
     }
 
     [Fact]
@@ -131,12 +169,18 @@ public sealed class FilePersistenceTests : IDisposable
         if (!OperatingSystem.IsLinux())
             return;
 
-        await CreateSecretsStore().SaveAsync(new() { SmtpPassword = "test-password" });
-        await new JsonStateStore(StatePath, _permissions).SaveAsync(new());
+        var secrets = CreateSecretsStore();
+        var state = new JsonStateStore(StatePath, _permissions);
+        await secrets.SaveAsync(new() { SmtpPassword = "test-password" });
+        await secrets.SaveAsync(new() { SmtpPassword = "new-password" });
+        await state.SaveAsync(new());
+        await state.SaveAsync(new());
 
         var fileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         Assert.Equal(fileMode, File.GetUnixFileMode(SecretsPath));
+        Assert.Equal(fileMode, File.GetUnixFileMode(SecretsPath + ".bak"));
         Assert.Equal(fileMode, File.GetUnixFileMode(StatePath));
+        Assert.Equal(fileMode, File.GetUnixFileMode(StatePath + ".bak"));
         Assert.Equal(fileMode | UnixFileMode.UserExecute, File.GetUnixFileMode(Path.GetDirectoryName(StatePath)!));
     }
 
@@ -177,8 +221,11 @@ public sealed class FilePersistenceTests : IDisposable
         var serviceAccount = serviceSid.Translate(typeof(NTAccount)).Value;
         var permissionEnforcer = new FilePermissionEnforcer(serviceAccount);
         var store = new FileSecretsStore(SecretsPath, new DpapiSecretsProtector(), permissionEnforcer);
+        await store.SaveAsync(new() { SmtpPassword = "previous-password" });
         await store.SaveAsync(new() { SmtpPassword = "test-password", McpBearerToken = "test-token" });
-        await new JsonStateStore(StatePath, permissionEnforcer).SaveAsync(new());
+        var state = new JsonStateStore(StatePath, permissionEnforcer);
+        await state.SaveAsync(new());
+        await state.SaveAsync(new());
 
         var protectedBytes = await File.ReadAllBytesAsync(SecretsPath);
         Assert.DoesNotContain("test-password", System.Text.Encoding.UTF8.GetString(protectedBytes));
@@ -195,7 +242,9 @@ public sealed class FilePersistenceTests : IDisposable
         foreach (var security in new FileSystemSecurity[]
         {
             new FileInfo(SecretsPath).GetAccessControl(),
+            new FileInfo(SecretsPath + ".bak").GetAccessControl(),
             new FileInfo(StatePath).GetAccessControl(),
+            new FileInfo(StatePath + ".bak").GetAccessControl(),
             new DirectoryInfo(Path.GetDirectoryName(SecretsPath)!).GetAccessControl()
         })
         {
@@ -235,5 +284,29 @@ public sealed class FilePersistenceTests : IDisposable
         }
 
         public void RestrictFile(string path) => permissions.RestrictFile(path);
+    }
+
+    private sealed class CorruptingWriter(IFilePermissionEnforcer permissions) : IFilePermissionEnforcer
+    {
+        public void EnsureDirectory(string path) => permissions.EnsureDirectory(path);
+
+        public FileStream CreatePrivateFile(string path) => permissions.CreatePrivateFile(path);
+
+        public void RestrictFile(string path)
+        {
+            permissions.RestrictFile(path);
+            if (Path.GetExtension(path) == ".tmp")
+            {
+                using var stream = File.OpenWrite(path);
+                stream.WriteByte((byte)'[');
+            }
+        }
+    }
+
+    private sealed class UnreadableSecretsProtector : ISecretsProtector
+    {
+        public byte[] Protect(byte[] plaintext) => [0];
+
+        public byte[] Unprotect(byte[] ciphertext) => throw new CryptographicException("Cannot unprotect staged secrets.");
     }
 }

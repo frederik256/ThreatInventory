@@ -82,6 +82,23 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void RejectsStoragePathCollisionsWithTheOtherStoresBackup()
+    {
+        var options = new ThreatInventoryOptions { DataDirectory = Path.GetTempPath() };
+        var validator = new ThreatInventoryOptionsValidator();
+        options.SecretsPath = Path.Combine(options.DataDirectory, "state.json.bak");
+
+        Assert.Contains("StatePath and SecretsPath must not use each other's backup path.",
+            validator.Validate(null, options).Failures!);
+
+        options.SecretsPath = null;
+        options.StatePath = Path.Combine(options.DataDirectory, "secrets.dat.bak");
+
+        Assert.Contains("StatePath and SecretsPath must not use each other's backup path.",
+            validator.Validate(null, options).Failures!);
+    }
+
+    [Fact]
     public void ScalarScanRootReplacesDefault()
     {
         var root = Path.Combine(Path.GetTempPath(), "one");

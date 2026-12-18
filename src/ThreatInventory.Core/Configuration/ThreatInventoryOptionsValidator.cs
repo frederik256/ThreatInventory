@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.Extensions.Options;
+using ThreatInventory.Core.Persistence;
 
 namespace ThreatInventory.Core.Configuration;
 
@@ -15,9 +16,13 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
             try
             {
                 var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                if (string.Equals(Path.GetFullPath(options.ResolvedStatePath), Path.GetFullPath(options.ResolvedSecretsPath),
-                    comparison))
+                var statePath = Path.GetFullPath(options.ResolvedStatePath);
+                var secretsPath = Path.GetFullPath(options.ResolvedSecretsPath);
+                if (string.Equals(statePath, secretsPath, comparison))
                     errors.Add("StatePath and SecretsPath must resolve to different files.");
+                if (string.Equals(statePath + AtomicPrivateFile.BackupSuffix, secretsPath, comparison) ||
+                    string.Equals(secretsPath + AtomicPrivateFile.BackupSuffix, statePath, comparison))
+                    errors.Add("StatePath and SecretsPath must not use each other's backup path.");
             }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
             {

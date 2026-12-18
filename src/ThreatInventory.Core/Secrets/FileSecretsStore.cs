@@ -51,23 +51,7 @@ public sealed class FileSecretsStore : ISecretsStore
 
             try
             {
-                var plaintext = _credentialPath is null ? _protector.Unprotect(bytes) : bytes;
-                try
-                {
-                    var secrets = JsonSerializer.Deserialize<ThreatInventorySecrets>(plaintext, AtomicPrivateFile.JsonOptions);
-                    if (secrets?.SchemaVersion != ThreatInventorySecrets.CurrentSchemaVersion)
-                        throw new InvalidDataException("Unsupported ThreatInventory secrets schema.");
-
-                    return secrets;
-                }
-                catch (JsonException)
-                {
-                    throw new InvalidDataException("Invalid ThreatInventory secrets data.");
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(plaintext);
-                }
+                return _credentialPath is null ? UnprotectAndDeserialize(bytes) : Deserialize(bytes);
             }
             finally
             {
@@ -97,7 +81,8 @@ public sealed class FileSecretsStore : ISecretsStore
                 var bytes = _protector.Protect(plaintext);
                 try
                 {
-                    await _file.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+                    await _file.WriteAsync(bytes, cancellationToken, staged => UnprotectAndDeserialize(staged))
+                        .ConfigureAwait(false);
                 }
                 finally
                 {
@@ -112,6 +97,35 @@ public sealed class FileSecretsStore : ISecretsStore
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private ThreatInventorySecrets UnprotectAndDeserialize(byte[] bytes)
+    {
+        var plaintext = _protector.Unprotect(bytes);
+        try
+        {
+            return Deserialize(plaintext);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static ThreatInventorySecrets Deserialize(byte[] plaintext)
+    {
+        try
+        {
+            var secrets = JsonSerializer.Deserialize<ThreatInventorySecrets>(plaintext, AtomicPrivateFile.JsonOptions);
+            if (secrets?.SchemaVersion != ThreatInventorySecrets.CurrentSchemaVersion)
+                throw new InvalidDataException("Unsupported ThreatInventory secrets schema.");
+
+            return secrets;
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("Invalid ThreatInventory secrets data.");
         }
     }
 }

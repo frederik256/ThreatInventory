@@ -52,7 +52,11 @@ public sealed class FilePermissionEnforcer(string? serviceAccount = null) : IFil
 
     public void RestrictFile(string path)
     {
-        RejectReparsePoint(path);
+        var attributes = File.GetAttributes(path);
+        RejectReparsePoint(attributes);
+        if ((attributes & FileAttributes.Directory) != 0)
+            throw new IOException("A ThreatInventory file path must not be a directory.");
+
         if (OperatingSystem.IsWindows())
         {
             var security = new FileSecurity();
@@ -65,9 +69,11 @@ public sealed class FilePermissionEnforcer(string? serviceAccount = null) : IFil
         }
     }
 
-    private static void RejectReparsePoint(string path)
+    private static void RejectReparsePoint(string path) => RejectReparsePoint(File.GetAttributes(path));
+
+    private static void RejectReparsePoint(FileAttributes attributes)
     {
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
             throw new IOException("A ThreatInventory data path must not be a symbolic link or reparse point.");
     }
 

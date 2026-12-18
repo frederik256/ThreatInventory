@@ -19,15 +19,7 @@ public sealed class JsonStateStore(string path, IFilePermissionEnforcer permissi
             if (bytes is null)
                 return new ThreatInventoryState();
 
-            var state = JsonSerializer.Deserialize<ThreatInventoryState>(bytes, AtomicPrivateFile.JsonOptions);
-            if (state?.SchemaVersion != ThreatInventoryState.CurrentSchemaVersion)
-                throw new InvalidDataException("Unsupported ThreatInventory state schema.");
-
-            return state;
-        }
-        catch (JsonException exception)
-        {
-            throw new InvalidDataException("Invalid ThreatInventory state data.", exception);
+            return Deserialize(bytes);
         }
         finally
         {
@@ -45,11 +37,27 @@ public sealed class JsonStateStore(string path, IFilePermissionEnforcer permissi
         try
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(state, AtomicPrivateFile.JsonOptions);
-            await _file.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            await _file.WriteAsync(bytes, cancellationToken, staged => Deserialize(staged)).ConfigureAwait(false);
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private static ThreatInventoryState Deserialize(byte[] bytes)
+    {
+        try
+        {
+            var state = JsonSerializer.Deserialize<ThreatInventoryState>(bytes, AtomicPrivateFile.JsonOptions);
+            if (state?.SchemaVersion != ThreatInventoryState.CurrentSchemaVersion)
+                throw new InvalidDataException("Unsupported ThreatInventory state schema.");
+
+            return state;
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("Invalid ThreatInventory state data.", exception);
         }
     }
 }

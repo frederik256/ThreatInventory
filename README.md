@@ -34,7 +34,9 @@ Use dedicated, trusted directories: the stores restrict permissions on the
 files and their containing directories. Configure `ServiceAccount` when a
 dedicated Windows identity needs access. Windows secrets use machine-scoped
 DPAPI and restricted NTFS ACLs; Linux secrets rely on service-owned 0600 files
-in 0700 directories. On Linux, an optional systemd `LoadCredential=secrets.json:…`
+in 0700 directories. Both stores verify staged writes before replacing the
+live file and retain the previous file as a restricted `.bak` backup.
+On Linux, an optional systemd `LoadCredential=secrets.json:…`
 supplies the same versioned secrets JSON as a read-only override. Rotate it
 at the credential source rather than through the store.
 
