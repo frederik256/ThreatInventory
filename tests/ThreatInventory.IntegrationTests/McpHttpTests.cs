@@ -56,6 +56,69 @@ public sealed class McpHttpTests
         Assert.Equal(HttpStatusCode.NotFound, legacy.StatusCode);
     }
 
+    [OverlayFact]
+    public async Task OverlayListenerRequiresAnOverlaySocketSourceAndBearer()
+    {
+        var overlayAddress = FindOverlayAddress();
+        Assert.NotNull(overlayAddress);
+
+        using var host = await StartAsync(overlayAddress: overlayAddress);
+        var endpoint = new Uri($"http://{overlayAddress}:{Port(host)}");
+        using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false })
+        {
+            BaseAddress = endpoint,
+            Timeout = TimeSpan.FromSeconds(10)
+        };
+        var listening = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
+            .Where(listener => listener.Port == endpoint.Port);
+        Assert.Equal(overlayAddress, Assert.Single(listening).Address);
+
+        using var missing = await SendAsync(client);
+        Assert.Equal(HttpStatusCode.Unauthorized, missing.StatusCode);
+        using var good = await SendAsync(client, Token, request => request.Headers.Add("X-Forwarded-For", "192.0.2.1"));
+        Assert.Equal(HttpStatusCode.OK, good.StatusCode);
+
+        if (OperatingSystem.IsLinux())
+        {
+            using var otherSource = new HttpClient(new SocketsHttpHandler
+            {
+                UseProxy = false,
+                ConnectCallback = async (context, cancellationToken) =>
+                {
+                    var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                    try
+                    {
+                        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+                        await socket.ConnectAsync(overlayAddress, context.DnsEndPoint.Port, cancellationToken);
+                        return new NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch
+                    {
+                        socket.Dispose();
+                        throw;
+                    }
+                }
+            }) { BaseAddress = endpoint, Timeout = TimeSpan.FromSeconds(10) };
+            using var forbidden = await SendAsync(otherSource, Token, request =>
+                request.Headers.Add("X-Forwarded-For", overlayAddress.ToString()));
+            Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        }
+    }
+
+    private static IPAddress? FindOverlayAddress() => NetworkInterface.GetAllNetworkInterfaces()
+        .SelectMany(network => network.GetIPProperties().UnicastAddresses)
+        .Select(unicast => unicast.Address)
+        .FirstOrDefault(McpNetwork.IsOverlayAddress);
+
+    private sealed class OverlayFactAttribute : FactAttribute
+    {
+        public OverlayFactAttribute()
+        {
+            if (FindOverlayAddress() is null)
+                Skip = "An assigned overlay IPv4 address is required.";
+        }
+    }
+
     [Fact]
     public async Task MissingTokenDoesNotStartAListenerOrBlockMonitoring()
     {
@@ -128,11 +191,12 @@ public sealed class McpHttpTests
         Assert.Contains("\"accepted\":false", await again.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
-    private static async Task<IHost> StartAsync(string? token = Token, int requestsPerMinute = 30, int? port = null)
+    private static async Task<IHost> StartAsync(string? token = Token, int requestsPerMinute = 30, int? port = null,
+        IPAddress? overlayAddress = null)
     {
         if (port is null)
         {
-            using var available = new TcpListener(IPAddress.Loopback, 0);
+            using var available = new TcpListener(overlayAddress ?? IPAddress.Loopback, 0);
             available.Start();
             port = ((IPEndPoint)available.LocalEndpoint).Port;
         }
@@ -147,7 +211,14 @@ public sealed class McpHttpTests
             {
                 services.AddSingleton(Options.Create(new ThreatInventoryOptions
                 {
-                    Mcp = new() { Port = port.Value, MaxRequestBodyBytes = 1024, RequestsPerMinutePerToken = requestsPerMinute }
+                    Mcp = new()
+                    {
+                        ListenAddress = (overlayAddress ?? IPAddress.Loopback).ToString(),
+                        EnableNetBirdOverlay = overlayAddress is not null,
+                        Port = port.Value,
+                        MaxRequestBodyBytes = 1024,
+                        RequestsPerMinutePerToken = requestsPerMinute
+                    }
                 }));
                 services.AddSingleton<ISecretsStore>(new TestSecrets(token));
                 services.AddSingleton<IStateStore, EmptyState>();

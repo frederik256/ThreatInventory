@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.NetworkInformation;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -22,6 +24,7 @@ public sealed class ConfigurationTests
         Assert.True(options.Discovery.SkipReparsePoints);
         Assert.Equal(TimeSpan.FromHours(2), options.Schedule.IntelInterval);
         Assert.Equal("127.0.0.1", options.Mcp.ListenAddress);
+        Assert.False(options.Mcp.EnableNetBirdOverlay);
         Assert.True(options.Smtp.UseTls);
         Assert.True(new ThreatInventoryOptionsValidator().Validate(null, options).Succeeded);
         Assert.Null(typeof(SmtpOptions).GetProperty("Password"));
@@ -65,12 +68,49 @@ public sealed class ConfigurationTests
     [InlineData("127.0.0.2", true)]
     [InlineData("0.0.0.0", false)]
     [InlineData("192.0.2.1", false)]
+    [InlineData("100.64.0.1", false)]
     [InlineData("localhost.example", false)]
     public void AllowsOnlyLoopbackMcpListeners(string address, bool valid)
     {
         var options = new ThreatInventoryOptions { Mcp = new() { ListenAddress = address } };
 
         Assert.Equal(valid, new ThreatInventoryOptionsValidator().Validate(null, options).Succeeded);
+    }
+
+    [Theory]
+    [InlineData("localhost")]
+    [InlineData("127.0.0.1")]
+    [InlineData("::")]
+    [InlineData("0.0.0.0")]
+    [InlineData("192.0.2.1")]
+    public void OverlayModeRejectsAddressesOutsideTheOverlay(string address)
+    {
+        var options = new ThreatInventoryOptions { Mcp = new() { ListenAddress = address, EnableNetBirdOverlay = true } };
+
+        Assert.True(new ThreatInventoryOptionsValidator().Validate(null, options).Failed);
+    }
+
+    [Fact]
+    public void OverlayModeRequiresAnAddressAssignedToThisHost()
+    {
+        var assigned = NetworkInterface.GetAllNetworkInterfaces()
+            .SelectMany(network => network.GetIPProperties().UnicastAddresses)
+            .Select(unicast => unicast.Address)
+            .ToHashSet();
+        var candidate = Enumerable.Range(1, 254).Select(number => IPAddress.Parse($"100.127.255.{number}"))
+            .First(address => !assigned.Contains(address));
+        var options = new ThreatInventoryOptions
+        {
+            Mcp = new() { ListenAddress = candidate.ToString(), EnableNetBirdOverlay = true }
+        };
+        var validator = new ThreatInventoryOptionsValidator();
+
+        Assert.True(validator.Validate(null, options).Failed);
+        foreach (var address in assigned.Where(McpNetwork.IsOverlayAddress))
+        {
+            options.Mcp.ListenAddress = address.ToString();
+            Assert.True(validator.Validate(null, options).Succeeded);
+        }
     }
 
     [Fact]

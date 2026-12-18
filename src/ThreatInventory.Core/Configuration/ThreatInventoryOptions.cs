@@ -79,6 +79,7 @@ public sealed class SmtpOptions
 public sealed class McpOptions
 {
     public string ListenAddress { get; set; } = "127.0.0.1";
+    public bool EnableNetBirdOverlay { get; set; }
     public int Port { get; set; } = 8765;
     public int MaxRequestBodyBytes { get; set; } = 64 * 1024;
     public int MaxConcurrentConnections { get; set; } = 16;

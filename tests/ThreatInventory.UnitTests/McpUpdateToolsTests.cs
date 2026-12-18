@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Net;
 using ThreatInventory.Core;
 using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Intelligence;
 using ThreatInventory.Core.Models;
 using ThreatInventory.Worker;
@@ -10,6 +12,22 @@ namespace ThreatInventory.UnitTests;
 
 public sealed class McpUpdateToolsTests
 {
+    [Theory]
+    [InlineData("100.63.255.255", false)]
+    [InlineData("100.64.0.0", true)]
+    [InlineData("100.127.255.255", true)]
+    [InlineData("100.128.0.0", false)]
+    [InlineData("127.0.0.1", false)]
+    [InlineData("::1", false)]
+    [InlineData("::ffff:100.64.0.1", false)]
+    [InlineData(null, false)]
+    public void OverlayAcceptsOnlyAnOverlaySocketSource(string? address, bool allowed)
+    {
+        var source = address is null ? null : IPAddress.Parse(address);
+        Assert.Equal(allowed, McpHosting.IsAllowedSource(new() { EnableNetBirdOverlay = true }, source));
+        Assert.True(McpHosting.IsAllowedSource(new McpOptions(), source));
+    }
+
     [Theory]
     [InlineData("Node.js")]
     [InlineData("Rocket.Chat")]

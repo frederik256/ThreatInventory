@@ -44,9 +44,16 @@ public static class McpHosting
                         server.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(5);
                         server.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(5);
                         server.Limits.MinRequestBodyDataRate = new MinDataRate(1024, TimeSpan.FromSeconds(3));
-                        if (mcp.ListenAddress.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                        IPAddress.TryParse(mcp.ListenAddress, out var address);
+                        if (mcp.EnableNetBirdOverlay)
+                        {
+                            if (!McpNetwork.IsOverlayAddress(address))
+                                throw new InvalidOperationException("MCP requires a NetBird overlay address.");
+                            server.Listen(address!, mcp.Port, Http1);
+                        }
+                        else if (string.Equals(mcp.ListenAddress, "localhost", StringComparison.OrdinalIgnoreCase))
                             server.ListenLocalhost(mcp.Port, Http1);
-                        else if (IPAddress.TryParse(mcp.ListenAddress, out var address) && IPAddress.IsLoopback(address))
+                        else if (address is not null && IPAddress.IsLoopback(address))
                             server.Listen(address, mcp.Port, Http1);
                         else
                             throw new InvalidOperationException("MCP requires a loopback listener.");
@@ -79,13 +86,17 @@ public static class McpHosting
                 }
 
                 var token = app.ApplicationServices.GetRequiredService<McpBearerToken>();
-                var maxBody = app.ApplicationServices.GetRequiredService<IOptions<ThreatInventoryOptions>>()
-                    .Value.Mcp.MaxRequestBodyBytes;
+                var mcp = app.ApplicationServices.GetRequiredService<IOptions<ThreatInventoryOptions>>().Value.Mcp;
                 app.Use(async (context, next) =>
                 {
                     if (!context.Request.Path.Equals("/mcp", StringComparison.OrdinalIgnoreCase))
                     {
                         context.Response.StatusCode = StatusCodes.Status404NotFound;
+                        return;
+                    }
+                    if (!IsAllowedSource(mcp, context.Connection.RemoteIpAddress))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
                         return;
                     }
                     if (context.Request.Headers.ContainsKey("Origin"))
@@ -99,7 +110,7 @@ public static class McpHosting
                         context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                         return;
                     }
-                    if (context.Request.ContentLength > maxBody)
+                    if (context.Request.ContentLength > mcp.MaxRequestBodyBytes)
                     {
                         context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
                         return;
@@ -112,6 +123,9 @@ public static class McpHosting
             }));
 
     private static void Http1(ListenOptions listener) => listener.Protocols = HttpProtocols.Http1;
+
+    internal static bool IsAllowedSource(McpOptions options, IPAddress? address) =>
+        !options.EnableNetBirdOverlay || McpNetwork.IsOverlayAddress(address);
 }
 
 internal sealed class McpListener(ISecretsStore secrets, IStateStore state, IOptions<ThreatInventoryOptions> options,

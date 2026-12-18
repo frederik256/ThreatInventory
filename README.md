@@ -3,7 +3,7 @@
 ThreatInventory is a C# worker service targeting .NET 10 LTS. It discovers installed
 software and portable binaries on Windows, evaluates the local inventory for
 vulnerabilities and end-of-life software, sends actionable SMTP alerts when configured,
-and exposes actionable updates over a read-only MCP interface.
+and exposes actionable updates over MCP without exposing full inventory.
 
 ## Layout
 
@@ -26,7 +26,8 @@ and exposes actionable updates over a read-only MCP interface.
 ## Core configuration and storage
 
 The `ThreatInventory` configuration section supports `Discovery:ScanRoots`
-(recursive directories; defaults to the system drive on Windows or `/` on Linux),
+(recursive directories; defaults to the root of the Windows system directory's
+drive, not all fixed drives, or `/` on Linux),
 `Schedule:IntelInterval` (defaults to two hours), and settings for SMTP, loopback
 MCP, and local control. Windows discovery runs at startup and on
 `Schedule:FullDiscoveryInterval` (default: one day). Registry, Windows Event Log,
@@ -41,7 +42,9 @@ including roots on different drives if needed. The system Windows directory is
 excluded, and you can add `Discovery:ExcludePaths` and `Discovery:ExcludeGlobs`.
 Scans run concurrently across volumes, bounded by `Discovery:MaxConcurrencyPerDisk`
 and `Discovery:MaxPeHeaderReadBytes`; reparse points are skipped by default.
-Discovery uses the service identity's read permissions and does not elevate itself.
+Discovery uses the service identity's read permissions, skips unreadable paths,
+and does not elevate itself. It does not implement Windows backup-mode reads;
+granting `SeBackupPrivilege` is not supported or required.
 `HKCU` is the service identity's hive. MSIX discovery requires access to the
 all-users inventory; a denied query is not treated as an uninstall. Winget is optional.
 PE metadata and embedded signer names are inventory hints,
@@ -186,7 +189,7 @@ requests. The `Intelligence` section configures endpoints (`MozillaUrl`,
 `EndOfLifeWarningDays` (90). Runs are single-flight, and on-demand scan
 requests are subject to `Schedule:TriggerCooldown` (default: five minutes).
 
-## Read-only MCP over Streamable HTTP
+## MCP over Streamable HTTP
 
 The worker serves MCP at `http://127.0.0.1:8765/mcp` by default. It uses
 stateless Streamable HTTP only (no stdio or legacy SSE endpoint). Configure
@@ -211,15 +214,12 @@ If the listener cannot bind, monitoring and alerts continue without MCP.
 Supply `Authorization: Bearer <token>` on every MCP request.
 Never put the token in the URL, application configuration, or logs.
 
-For a local client, use the loopback URL. For a cloud client, configure a
-[NetBird Reverse Proxy](https://docs.netbird.io/manage/reverse-proxy) with
-the loopback MCP listener as its upstream. Point the client at the HTTPS
-proxy URL ending in `/mcp` and configure its bearer credential separately.
-Leave Kestrel on loopback, keep inbound firewall ports closed, and verify
-that the proxy forwards the authorization header without logging it. The
-client or its connector must support custom bearer headers; if its setup
-only offers OAuth or cannot send headers, use a compatible client or keep
-access local rather than removing authentication.
+For a local client, use the loopback URL. For Mistral or Claude web connectors,
+see the [NetBird Cloud Free MCP runbook](docs/netbird-mcp-runbook.md). The NetBird
+proxy cannot dial Kestrel on loopback; opt in with `Mcp:EnableNetBirdOverlay=true`
+and set `Mcp:ListenAddress` to the host's assigned NetBird IPv4 address. This mode
+accepts requests only from socket peers in `100.64.0.0/10` and still requires the
+bearer token. Keep the port closed on public and LAN interfaces.
 
 | Tool | Purpose |
 | --- | --- |
@@ -243,6 +243,55 @@ The plain .NET Runtime alone does not include `Microsoft.AspNetCore.App`,
 which the worker needs even when MCP is not configured. Verify that
 `dotnet --list-runtimes` lists both `Microsoft.NETCore.App 10.0.x` and
 `Microsoft.AspNetCore.App 10.0.x` for the worker's architecture.
+
+## Install as a Windows service
+
+Publish the worker and CLI from the repo with the .NET 10 SDK, then run the
+installer from an elevated 64-bit PowerShell session on the Windows host.
+Use the host's RID (these commands show x64). Deploy only trusted publish output.
+
+```powershell
+dotnet publish src/ThreatInventory.Worker -c Release -r win-x64 --self-contained false -o .\publish\worker
+dotnet publish src/ThreatInventory.Cli -c Release -r win-x64 --self-contained false -o .\publish\cli
+.\scripts\windows\Install-ThreatInventory.ps1 -WorkerPublishPath .\publish\worker -CliPublishPath .\publish\cli
+```
+
+The installer starts the automatic `ThreatInventory` service under
+`NT SERVICE\ThreatInventory`, a virtual account with no password to manage.
+SCM restarts it after failures. Worker binaries and `Worker\appsettings.json`
+live under `%ProgramFiles%\ThreatInventory`; the CLI is in `Cli\threatinv.exe`
+under the same root. Only Administrators and SYSTEM can write there.
+The installer sets explicit paths under `%ProgramData%\ThreatInventory`:
+`Data\state.json`, `Secrets\secrets.dat`, and a private `Logs` directory.
+The worker logs to the Windows Application event log by default, not to that
+directory. The service can modify its private storage and manage the state
+and secrets ACLs, but gets no extra rights over the scanned filesystem.
+The installer uses protected ACLs with only Administrators, SYSTEM, and the
+service identity; it refuses preexisting directories it cannot trust.
+
+In an elevated terminal, verify the service and CLI:
+
+```powershell
+Get-Service ThreatInventory
+$env:ThreatInventory__ServiceAccount = 'NT SERVICE\ThreatInventory'
+$cli = Join-Path $env:ProgramFiles 'ThreatInventory\Cli\threatinv.exe'
+& $cli status
+& $cli config
+```
+
+The installer sets the machine-level CLI identity; the explicit assignment
+above also works in shells that were already open. Edit `Worker\appsettings.json`
+as an administrator for non-secret settings and restart with
+`Restart-Service ThreatInventory`. Use the CLI to provision secrets.
+Rerun the same install command to refresh the binaries; it keeps the existing
+non-secret settings and private data. To remove the service and published files:
+
+```powershell
+.\scripts\windows\Install-ThreatInventory.ps1 -Uninstall
+```
+
+Uninstall retains private ProgramData, including DPAPI secrets, but removes the
+Program Files configuration. Back up non-secret settings first if needed.
 
 ## Build and test locally
 
