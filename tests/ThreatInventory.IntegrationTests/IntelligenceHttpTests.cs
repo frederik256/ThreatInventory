@@ -120,6 +120,24 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
     });
 
     [Fact]
+    public async Task OsvRetrievesAdvisoriesWithColonsAndRejectsDotSegments()
+    {
+        const string path = "/osv-distro";
+        await _wireMock.StubAsync("POST", path + "/querybatch", """
+            {"results":[{"vulns":[{"id":"ALSA-2025:1234"},{"id":".."}]}]}
+            """);
+        await _wireMock.StubAsync("GET", path + "/vulns/ALSA-2025%3A1234", """{"id":"ALSA-2025:1234"}""");
+        var options = Settings("/unused");
+        options.Value.Intelligence.OsvBaseUrl = _wireMock.Url(path + "/");
+        options.Value.Intelligence.OsvPackages["example"] = new() { Ecosystem = "AlmaLinux:9", Name = "example" };
+        using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
+        var result = await new OsvFeed(http, options, TimeProvider.System).QueryAsync([new("a", "Example", "1.0")], null);
+
+        Assert.False(result.IsComplete);
+        Assert.Equal("ALSA-2025:1234", Assert.Single(result.Findings).VulnerabilityId);
+    }
+
+    [Fact]
     public async Task OsvUsesAnUpstreamCveAsTheFindingIdentity()
     {
         await _wireMock.StubAsync("POST", "/osv-upstream/querybatch", """{"results":[{"vulns":[{"id":"DISTRO-1"}]}]}""");

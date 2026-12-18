@@ -33,6 +33,7 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
 
         var baseUri = new Uri(settings.OsvBaseUrl.TrimEnd('/') + "/");
         var matches = new Dictionary<string, List<IGrouping<PackageQuery, InstalledApp>>>(StringComparer.Ordinal);
+        var recognizedMatches = true;
         foreach (var batch in groups.Chunk(BatchSize))
         {
             var pending = batch.Select(group => (Group: group, Page: (string?)null)).ToArray();
@@ -64,8 +65,11 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                         throw new InvalidDataException("OSV batch contained an invalid result.");
                     foreach (var vulnerability in results[i].Array("vulns"))
                     {
-                        if (vulnerability.Text("id") is not { Length: <= 100 } id || !AdvisoryId().IsMatch(id))
+                        if (vulnerability.Text("id") is not { } id || id is "." or ".." || !AdvisoryId().IsMatch(id))
+                        {
+                            recognizedMatches = false;
                             continue;
+                        }
                         if (!matches.TryGetValue(id, out var affected))
                             matches.Add(id, affected = []);
                         if (!affected.Contains(pending[i].Group))
@@ -79,7 +83,7 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
         }
 
         var findings = new List<Finding>();
-        var complete = matches.Count <= MaxAdvisoryLookups;
+        var complete = recognizedMatches && matches.Count <= MaxAdvisoryLookups;
         var advisoryResults = new List<IntelligenceFeedResult>();
         foreach (var chunk in matches.Take(MaxAdvisoryLookups).Chunk(8))
             advisoryResults.AddRange(await Task.WhenAll(chunk.Select(item => QueryAdvisoryAsync(item.Key, item.Value)))
@@ -97,7 +101,8 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
             var advisoryFindings = new List<Finding>();
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "vulns/" + id));
+                var encodedId = Uri.EscapeDataString(id);
+                using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "vulns/" + encodedId));
                 using var document = JsonDocument.Parse(await http.ReadJsonAsync(request, cancellationToken)
                     .ConfigureAwait(false));
                 var advisory = document.RootElement;
@@ -109,7 +114,7 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                     .Where(alias => alias.ValueKind == JsonValueKind.String)
                     .Select(alias => alias.GetString()!).Append(id).Where(cve => CveId().IsMatch(cve))
                     .Distinct(StringComparer.Ordinal).ToArray();
-                var link = new Uri("https://osv.dev/vulnerability/" + id);
+                var link = new Uri("https://osv.dev/vulnerability/" + encodedId);
                 var freshness = new FeedFreshness(Name, timeProvider.GetUtcNow())
                 {
                     PublishedAtUtc = advisory.Date("modified") ?? advisory.Date("published")
@@ -214,7 +219,7 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
 
     private sealed record PackageQuery(string Ecosystem, string Name, string Version);
 
-    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]*$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A[A-Za-z0-9:_.-]+\z", RegexOptions.CultureInvariant)]
     private static partial Regex AdvisoryId();
 
     [GeneratedRegex("^CVE-[0-9]{4}-[0-9]{4,}$", RegexOptions.CultureInvariant)]
