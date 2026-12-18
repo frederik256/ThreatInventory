@@ -21,12 +21,20 @@ public sealed class NvdFeed
 
     internal Task<NvdSnapshot?> RefreshAsync(CancellationToken token) => _sync.RefreshAsync(token);
 
+    internal static bool HasReleaseEvidence(InstalledApp app, string version)
+    {
+        var key = ProductIdentity.VersionKey(version);
+        return app.Evidence.Count == 0 ? ProductIdentity.VersionKey(app.InstalledVersion) == key
+            : app.Evidence.Any(evidence => !evidence.IsFileVersion && ProductIdentity.VersionKey(evidence.Version) == key);
+    }
+
     internal NvdAssessment Assess(NvdSnapshot snapshot, IEnumerable<InstalledApp> versions,
         IReadOnlySet<string> coveredProducts, IEnumerable<Finding> existing, CancellationToken token)
     {
         var osv = _options.OsvPackages.Keys.Select(ProductIdentity.CanonicalName).ToHashSet(StringComparer.Ordinal);
         var targets = versions.Where(app => coveredProducts.Contains(ProductIdentity.Key(app)) &&
-                !osv.Contains(ProductIdentity.Key(app)) && !osv.Contains(ProductIdentity.RawKey(app)))
+                !osv.Contains(ProductIdentity.Key(app)) && !osv.Contains(ProductIdentity.RawKey(app)) &&
+                HasReleaseEvidence(app, app.InstalledVersion))
             .Select(app => (App: app, Identity: CpeDesktopIdentity.Resolve(app)))
             .Where(pair => pair.Identity is not null)
             .ToLookup(pair => pair.Identity!, pair => pair.App);

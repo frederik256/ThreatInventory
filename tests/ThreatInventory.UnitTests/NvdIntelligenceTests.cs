@@ -28,7 +28,10 @@ public sealed class NvdIntelligenceTests : IDisposable
         var nvd = new NvdFeed(new NvdSync(http, new EmptySecrets(), index, clock), options.Value.Intelligence);
         var store = new MemoryStore(new()
         {
-            Apps = [new("chrome", "Google Chrome", "120.0") { Vendor = "Google LLC", Evidence = [new(DiscoverySource.FileSystem, "119.0")] }]
+            Apps = [new("chrome", "Google Chrome", "120.0")
+            {
+                Vendor = "Google LLC", Evidence = [new(DiscoverySource.Registry, "120.0"), new(DiscoverySource.FileSystem, "119.0")]
+            }]
         });
         var engine = new IntelligenceEngine(store, [new ChromeReleaseFeed(http, options), new KevFeed(http, options)],
             clock, NullLogger<IntelligenceEngine>.Instance, nvd: nvd);
@@ -80,6 +83,57 @@ public sealed class NvdIntelligenceTests : IDisposable
                 records.Add(Cve, new(Cve, clock.Now, false, value, 6));
             await index.SaveAsync(new(NvdIndex.Version, CpeDesktopIdentity.MappingRevision, clock.Now, clock.Now, records), default);
         }
+    }
+
+    [Fact]
+    public async Task FileOnlyVersionsDoNotCreateOrResolveNvdFindings()
+    {
+        const string fileVersion = "119.0.0.9070";
+        var clock = new TestClock();
+        var settings = new ThreatInventoryOptions { Intelligence = new() { EnableNvd = true } };
+        var options = Options.Create(settings);
+        using var http = new FeedHttpClient(new HttpClient(new Fixture()), options, clock);
+        var index = new NvdIndex(Path.Combine(_directory, "nvd.json"), new FilePermissionEnforcer());
+        var nvd = new NvdFeed(new NvdSync(http, new EmptySecrets(), index, clock), settings.Intelligence);
+        var app = new InstalledApp("chrome", "Google Chrome", "120.0")
+        {
+            Vendor = "Google LLC",
+            Evidence = [new(DiscoverySource.Registry, "v120.0"),
+                new(DiscoverySource.FileSystem, fileVersion) { IsFileVersion = true }]
+        };
+        var legacy = new InstalledApp("legacy-chrome", "Google Chrome", "120.0") { Vendor = "Google LLC" };
+        var store = new MemoryStore(new() { Apps = [app, legacy] });
+        var engine = new IntelligenceEngine(store, [new ChromeReleaseFeed(http, options)],
+            clock, NullLogger<IntelligenceEngine>.Instance, nvd: nvd);
+
+        await SeedAsync(AnyChrome);
+        await engine.RunAsync();
+        var findings = store.State.Findings.Where(finding => finding.Freshness?.FeedName == NvdFeed.FeedName).ToArray();
+        Assert.Equal(2, findings.Length);
+        Assert.All(findings, finding => Assert.Equal("120.0", finding.AffectedVersion));
+        Assert.Contains(store.State.Findings,
+            finding => finding.Type == FindingType.Outdated && finding.AffectedVersion == fileVersion);
+
+        var old = Assert.Single(findings, finding => finding.AppId == app.Id) with
+        {
+            Id = FeedData.FindingKey(app.Id, FindingType.Vulnerability, NvdFeed.FeedName + ":" + Cve, fileVersion),
+            AffectedVersion = fileVersion
+        };
+        store.State = store.State with
+        {
+            Findings = [.. store.State.Findings, old],
+            Snoozes = [new(old.Id, clock.Now.AddDays(1), "maintenance")]
+        };
+        clock.Now = clock.Now.AddMinutes(10);
+        await SeedAsync("cpe:2.3:a:google:chrome:120.0:*:*:*:*:*:*:*");
+        await engine.RunAsync();
+        var retained = Assert.Single(store.State.Findings, finding => finding.Id == old.Id);
+        Assert.Equal(FindingStatus.Snoozed, retained.Status);
+        Assert.Equal(old.Freshness, retained.Freshness);
+        Assert.Equal(old.Id, Assert.Single(store.State.Snoozes).FindingId);
+
+        Task SeedAsync(string criteria) => index.SaveAsync(new(NvdIndex.Version, CpeDesktopIdentity.MappingRevision,
+            clock.Now, clock.Now, new() { [Cve] = new(Cve, clock.Now, false, Config(criteria), 6) }), default);
     }
 
     [Theory]

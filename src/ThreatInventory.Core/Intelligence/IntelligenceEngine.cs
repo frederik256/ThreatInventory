@@ -301,7 +301,9 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                     .SetEquals(ProductIdentity.Versions(scanned).Select(ProductIdentity.VersionKey)))
             .ToDictionary(app => app.Id, StringComparer.Ordinal);
         var existing = current.Findings.ToDictionary(finding => finding.Id, StringComparer.Ordinal);
-        var findings = matches.Where(finding => evaluated.ContainsKey(finding.AppId))
+        var findings = matches.Where(finding => evaluated.TryGetValue(finding.AppId, out var app) &&
+                (finding.Freshness?.FeedName != NvdFeed.FeedName || finding.AffectedVersion is { } version &&
+                    NvdFeed.HasReleaseEvidence(app, version)))
             .GroupBy(finding => finding.Id, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Aggregate(PreferFinding), StringComparer.Ordinal);
         var snoozed = current.Snoozes.Where(snooze => snooze.UntilUtc > now)
@@ -326,9 +328,10 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                           (!releaseIncomplete && (currentReleases.Contains(prior.Id) ||
                               (freshness.FeedName == EndOfLifeFeed.FeedName && withdrawnReleases.Contains(prior.Id))))
                         : freshness.FeedName == NvdFeed.FeedName
-                            ? nvdNotAffected?.Contains(prior.Id) == true || prior.AffectedVersion is { } retiredVersion &&
-                                !ProductIdentity.Versions(app).Any(version => ProductIdentity.VersionKey(version) ==
-                                    ProductIdentity.VersionKey(retiredVersion))
+                            ? prior.AffectedVersion is { } assessedVersion &&
+                                (nvdNotAffected?.Contains(prior.Id) == true && NvdFeed.HasReleaseEvidence(app, assessedVersion) ||
+                                 !ProductIdentity.Versions(app).Any(version => ProductIdentity.VersionKey(version) ==
+                                     ProductIdentity.VersionKey(assessedVersion)))
                             : completed.Contains(freshness.FeedName) ||
                               (incompleteApps.TryGetValue(freshness.FeedName, out var ids) && !ids.Contains(prior.AppId)));
                 findings.Add(prior.Id, canResolve && prior.Status != FindingStatus.Resolved
