@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace ThreatInventory.Core.Models;
 
-public sealed record BinaryFingerprint(long Size, DateTime LastWriteTimeUtc, string? Sha256);
+public sealed record BinaryFingerprint(long Size, DateTime LastWriteTimeUtc, string? Md5);
 
 public sealed record ScanManifestEntry(DiscoverySource? Source, InstalledApp App, BinaryFingerprint? Binary = null)
 {

@@ -169,6 +169,36 @@ public sealed class FilePersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task LegacyManifestKeepsBinaryMetadataWithoutAnMd5Hash()
+    {
+        _permissions.EnsureDirectory(Path.GetDirectoryName(StatePath)!);
+        await File.WriteAllTextAsync(StatePath, """
+            {
+              "schemaVersion": 1,
+              "discoveryManifest": {
+                "schemaVersion": 1,
+                "entries": [{
+                  "source": "FileSystem",
+                  "app": {"id": "editor.exe", "productName": "Editor", "installedVersion": "1.0"},
+                  "binary": {
+                    "size": 4096,
+                    "lastWriteTimeUtc": "1970-01-01T00:00:00Z",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }]
+              }
+            }
+            """);
+
+        var state = await new JsonStateStore(StatePath, _permissions).LoadAsync();
+
+        var manifest = Assert.IsType<ScanManifest>(state.DiscoveryManifest);
+        var entry = Assert.Single(manifest.Entries);
+        Assert.Equal("editor.exe", entry.App.Id);
+        Assert.Equal(new BinaryFingerprint(4096, DateTime.UnixEpoch, null), entry.Binary);
+    }
+
+    [Fact]
     public async Task SecretsRoundTripAndReplaceOldValues()
     {
         var store = CreateSecretsStore();

@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -234,7 +233,7 @@ public sealed class WindowsDiscoveryTests
         Assert.Equal(2, result.Apps.Count);
         Assert.Equal(new[] { executable, library }, result.Fingerprints.Keys.Order());
         Assert.Equal(new BinaryFingerprint(7, DateTime.UnixEpoch,
-            Convert.ToHexStringLower(SHA256.HashData("program"u8))), result.Fingerprints[executable]);
+            "a9c449d4fa44e9e5a41c574ae55ce4d9"), result.Fingerprints[executable]);
         Assert.Equal(new BinaryFingerprint(65537, DateTime.UnixEpoch, null), result.Fingerprints[library]);
         Assert.Equal(1, attributeReads[root]);
         Assert.Equal(1, attributeReads[folder]);

@@ -116,7 +116,7 @@ public sealed class DiscoveryCoordinatorTests
             };
             var winget = new Collector(DiscoverySource.Winget);
             var binary = App(DiscoverySource.FileSystem, "Portable Editor", "1.0", Executable) with { Id = Executable };
-            var fingerprint = new BinaryFingerprint(4096, DateTime.UnixEpoch, new string('a', 64));
+            var fingerprint = new BinaryFingerprint(4096, DateTime.UnixEpoch, new string('a', 32));
             var scanner = new Scanner { Snapshot = Files(fingerprint) };
 
             Assert.Null((await store.LoadAsync()).DiscoveryManifest);
@@ -131,7 +131,7 @@ public sealed class DiscoveryCoordinatorTests
             registry.Snapshot = [App(DiscoverySource.Registry, "Registry Editor", "2.0")];
             msix.Snapshot = [];
             winget.Snapshot = [App(DiscoverySource.Winget, "New App", "3.0")];
-            var modified = fingerprint with { Sha256 = new string('b', 64) };
+            var modified = fingerprint with { Md5 = new string('b', 32) };
             scanner.Snapshot = Files(modified);
             clock.Advance(TimeSpan.FromMinutes(5));
             var reopened = new JsonStateStore(path, permissions);

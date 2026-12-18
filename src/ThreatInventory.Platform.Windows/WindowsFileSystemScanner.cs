@@ -119,7 +119,7 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                         file.Position = 0;
                         var bytes = new byte[(int)size];
                         file.ReadExactly(bytes);
-                        hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                        hash = Convert.ToHexStringLower(MD5.HashData(bytes));
                     }
                     fingerprints[path] = new BinaryFingerprint(size, modified, hash);
                     apps.Add(new InstalledApp(path, name, version)

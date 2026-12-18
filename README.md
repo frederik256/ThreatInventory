@@ -50,9 +50,12 @@ per volume by default (`Discovery:MaxConcurrencyPerDisk`). Filesystem discovery
 only opens Windows program binaries (`.exe`, `.dll`, `.sys`, `.ocx`, `.scr`,
 `.cpl`, `.drv`, and `.efi`, case-insensitive), and caps metadata reads with
 `Discovery:MaxPeHeaderReadBytes`. The manifest records binary paths, sizes, UTC
-modification times, and SHA-256 hashes for binaries no larger than 64 KiB or the
-configured read cap, whichever is smaller. Reparse points are skipped by
-default as the scanner traverses each directory.
+modification times, and MD5 hashes for binaries no larger than 64 KiB or the
+configured read cap, whichever is smaller. These hashes are for change detection
+only, not security verification. Older manifests remain readable; existing
+SHA-256 hashes are ignored, and MD5 hashes are recorded as eligible binaries are
+scanned again. Reparse points are skipped by default as the scanner traverses
+each directory.
 Discovery uses the service identity's read permissions, skips unreadable paths,
 and does not elevate itself. It does not implement Windows backup-mode reads;
 granting `SeBackupPrivilege` is not supported or required.
