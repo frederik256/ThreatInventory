@@ -57,6 +57,18 @@ public sealed class ProductCatalogTests
     }
 
     [Fact]
+    public void PortableNodeJsMatchesTheWinGetFoundationPublisher()
+    {
+        var lookup = new ProductCatalog.Lookup([new("nodejs", ["Node.js"])],
+            [new("OpenJS.NodeJS", "Node.js", "nodejsfoundation")]);
+        var node = new InstalledApp("node", "Node.js", "20.0.0") { Vendor = "Node.js" };
+
+        Assert.Equal("nodejs", lookup.Resolve(node));
+        Assert.Equal("nodejs", lookup.Resolve(node with { Vendor = "Node.js Foundation" }));
+        Assert.Null(lookup.Resolve(node with { Vendor = "Unrelated Foundation" }));
+    }
+
+    [Fact]
     public void DoesNotChooseBetweenEquallyGoodCatalogMatches()
     {
         var lookup = new ProductCatalog.Lookup(

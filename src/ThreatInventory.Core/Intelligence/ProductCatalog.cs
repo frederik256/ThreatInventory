@@ -113,9 +113,7 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
             var targets = products.Concat([
                     new("chrome", ["Google Chrome"], "Google"),
                     new("firefox", ["Mozilla Firefox"], "Mozilla"),
-                    new("firefox", [], "Mozilla Foundation"),
-                    new("firefox-esr", ["Mozilla Firefox ESR"], "Mozilla"),
-                    new("firefox-esr", [], "Mozilla Foundation")])
+                    new("firefox-esr", ["Mozilla Firefox ESR"], "Mozilla")])
                 .GroupBy(product => product.Key).Where(group => group.Key.Length > 0)
                 .ToDictionary(group => group.Key, group =>
                     (Names: group.SelectMany(product => product.Names).Append(group.Key)
@@ -130,7 +128,7 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
             {
                 var names = package.Select(row => FuzzyProductMatcher.Name(row.Name))
                     .Where(name => name.Length > 0).Distinct().ToArray();
-                var publishers = package.Select(row => FuzzyProductMatcher.Publisher(row.Publisher))
+                var publishers = package.Select(row => FuzzyProductMatcher.WinGetPublisher(row.Publisher))
                     .Where(publisher => publisher.Length > 0).Distinct().ToArray();
                 var packageKey = ProductIdentity.CanonicalName(package.Key);
                 var leaf = FuzzyProductMatcher.Name(package.Key[(package.Key.IndexOf('.') + 1)..]);

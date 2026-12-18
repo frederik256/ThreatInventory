@@ -18,6 +18,7 @@ internal static partial class FuzzyProductMatcher
     };
 
     private const int MaxPlatformSuffixInputLength = 512;
+    private static readonly string[] CompactPublisherSuffixes = ["foundation", "project"];
 
     internal static string Name(string value) => ProductIdentity.CanonicalName(value.Length <= MaxPlatformSuffixInputLength
         ? PlatformSuffix().Replace(value.Trim(), "") : value);
@@ -30,9 +31,18 @@ internal static partial class FuzzyProductMatcher
         var tokens = Tokens(ProductIdentity.CanonicalName(value ?? "")).ToList();
         while (tokens.Count > 0 &&
             tokens[^1] is "inc" or "incorporated" or "corp" or "corporation" or "llc" or "ltd" or "limited"
-                or "company" or "gmbh" or "co")
+                or "company" or "gmbh" or "co" or "foundation" or "project")
             tokens.RemoveAt(tokens.Count - 1);
         return string.Concat(tokens);
+    }
+
+    internal static string WinGetPublisher(string? value)
+    {
+        var publisher = Publisher(value);
+        foreach (var suffix in CompactPublisherSuffixes)
+            if (publisher.Length >= suffix.Length + 4 && publisher.EndsWith(suffix, StringComparison.Ordinal))
+                return publisher[..^suffix.Length];
+        return publisher;
     }
 
     internal static int PublisherScore(InstalledApp app, IReadOnlyList<string> publishers)
