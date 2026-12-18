@@ -32,9 +32,10 @@ public sealed class NvdFeed
         IReadOnlySet<string> coveredProducts, IEnumerable<Finding> existing, CancellationToken token)
     {
         var osv = _options.OsvPackages.Keys.Select(ProductIdentity.CanonicalName).ToHashSet(StringComparer.Ordinal);
-        var targets = versions.Select(app => app with { IntelligenceProductKey = CpeDesktopIdentity.CatalogKey(app) })
-            .Where(app => coveredProducts.Contains(ProductIdentity.Key(app)) && !osv.Contains(ProductIdentity.Key(app)) &&
-                !osv.Contains(ProductIdentity.RawKey(app)) && HasReleaseEvidence(app, app.InstalledVersion))
+        var targets = versions.Where(app => !osv.Contains(ProductIdentity.Key(app)) &&
+                !osv.Contains(ProductIdentity.RawKey(app)))
+            .Select(app => app with { IntelligenceProductKey = CpeDesktopIdentity.CatalogKey(app) })
+            .Where(app => coveredProducts.Contains(ProductIdentity.Key(app)) && HasReleaseEvidence(app, app.InstalledVersion))
             .Select(app => (App: app, Identity: CpeDesktopIdentity.Resolve(app)))
             .Where(pair => pair.Identity is not null)
             .ToLookup(pair => pair.Identity!, pair => pair.App);

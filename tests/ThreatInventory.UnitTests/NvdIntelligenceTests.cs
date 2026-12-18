@@ -137,14 +137,20 @@ public sealed class NvdIntelligenceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task VersionedLibreOfficeDisplayNameUsesActualLifecycleCoverage(bool releaseCovered)
+    [InlineData(true, null, false)]
+    [InlineData(false, null, false)]
+    [InlineData(true, "libreoffice", false)]
+    [InlineData(true, "libreoffice-7-6-4-1", true)]
+    public async Task VersionedLibreOfficeUsesLifecycleCoverageUnlessOsvMatchesOriginalKeys(
+        bool releaseCovered, string? osvKey, bool osvMatches)
     {
         const string criteria = "cpe:2.3:a:libreoffice:libreoffice:7.6.4.1:*:*:*:*:*:*:*";
         var clock = new TestClock();
         var options = Options.Create(new ThreatInventoryOptions { Intelligence = new() { EnableNvd = true } });
-        using var http = new FeedHttpClient(new HttpClient(new Fixture()), options, clock);
+        if (osvKey is not null)
+            options.Value.Intelligence.OsvPackages.Add(osvKey, new() { Ecosystem = "Example", Name = "example" });
+        var fixture = new Fixture();
+        using var http = new FeedHttpClient(new HttpClient(fixture), options, clock);
         var index = new NvdIndex(Path.Combine(_directory, "nvd.json"), new FilePermissionEnforcer());
         await index.SaveAsync(new(NvdIndex.Version, CpeDesktopIdentity.MappingRevision, clock.Now, clock.Now,
             new() { [Cve] = new(Cve, clock.Now, false, Config(criteria), 6) }), default);
@@ -153,12 +159,14 @@ public sealed class NvdIntelligenceTests : IDisposable
         {
             Apps = [new("office", "LibreOffice 7.6.4.1", "7.6.4.1") { Vendor = "The Document Foundation" }]
         });
-        var engine = new IntelligenceEngine(store, releaseCovered ? [new EndOfLifeFeed(http, options, clock)] : [],
+        var osv = new OsvFeed(http, options, clock);
+        var engine = new IntelligenceEngine(store, releaseCovered ? [new EndOfLifeFeed(http, options, clock), osv] : [osv],
             clock, NullLogger<IntelligenceEngine>.Instance, nvd: nvd);
 
         await engine.RunAsync();
         var findings = store.State.Findings.Where(finding => finding.Freshness?.FeedName == NvdFeed.FeedName);
-        if (releaseCovered)
+        Assert.Equal(osvMatches ? 1 : 0, fixture.OsvRequests);
+        if (releaseCovered && !osvMatches)
             Assert.Equal("libreoffice", Assert.Single(findings).MatchedProductKey);
         else
             Assert.Empty(findings);
@@ -207,11 +215,15 @@ public sealed class NvdIntelligenceTests : IDisposable
     private sealed class Fixture : HttpMessageHandler
     {
         internal int NvdRequests;
+        internal int OsvRequests;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.RequestUri?.Host == "api.osv.dev")
+                Interlocked.Increment(ref OsvRequests);
             var body = request.RequestUri?.Host switch
             {
+                "api.osv.dev" => """{"results":[{}]}""",
                 "versionhistory.googleapis.com" => """{"releases":[{"version":"120.0"}]}""",
                 "endoflife.date" => """{"result":[{"name":"libreoffice","label":"LibreOffice","aliases":[],"releases":[]}]}""",
                 "www.cisa.gov" => $$"""{"vulnerabilities":[{"cveID":"{{Cve}}"}]}""",
