@@ -1,9 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
-using Microsoft.AspNetCore.Hosting.Server;
-using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -30,7 +29,9 @@ public sealed class McpHttpTests
         using var host = await StartAsync();
         using var client = CreateClient(host);
         var endpoint = client.BaseAddress!;
-        Assert.Equal("127.0.0.1", endpoint.Host);
+        var listening = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
+            .Where(listener => listener.Port == endpoint.Port);
+        Assert.Equal(IPAddress.Loopback, Assert.Single(listening).Address);
 
         using var missing = await SendAsync(client);
         Assert.Equal(HttpStatusCode.Unauthorized, missing.StatusCode);
@@ -56,12 +57,21 @@ public sealed class McpHttpTests
     }
 
     [Fact]
-    public async Task MissingTokenFailsClosed()
+    public async Task MissingTokenDoesNotStartAListenerOrBlockMonitoring()
     {
         using var host = await StartAsync(token: null);
-        using var client = CreateClient(host);
-        using var response = await SendAsync(client, Token);
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        using var probe = new TcpListener(IPAddress.Loopback, Port(host));
+        probe.Start();
+        Assert.True(host.Services.GetRequiredService<MonitoringService>().Started);
+    }
+
+    [Fact]
+    public async Task OccupiedMcpPortDoesNotBlockMonitoring()
+    {
+        using var occupied = new TcpListener(IPAddress.Loopback, 0);
+        occupied.Start();
+        using var host = await StartAsync(port: ((IPEndPoint)occupied.LocalEndpoint).Port);
+        Assert.True(host.Services.GetRequiredService<MonitoringService>().Started);
     }
 
     [Fact]
@@ -118,8 +128,14 @@ public sealed class McpHttpTests
         Assert.Contains("\"accepted\":false", await again.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
 
-    private static async Task<IHost> StartAsync(string? token = Token, int requestsPerMinute = 30)
+    private static async Task<IHost> StartAsync(string? token = Token, int requestsPerMinute = 30, int? port = null)
     {
+        if (port is null)
+        {
+            using var available = new TcpListener(IPAddress.Loopback, 0);
+            available.Start();
+            port = ((IPEndPoint)available.LocalEndpoint).Port;
+        }
         var host = Host.CreateDefaultBuilder()
             .ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -127,12 +143,11 @@ public sealed class McpHttpTests
                 ["preferHostingUrls"] = "true",
                 ["Kestrel:Endpoints:Other:Url"] = "http://0.0.0.0:0"
             }))
-            .ConfigureThreatInventoryMcp()
             .ConfigureServices(services =>
             {
                 services.AddSingleton(Options.Create(new ThreatInventoryOptions
                 {
-                    Mcp = new() { Port = 0, MaxRequestBodyBytes = 1024, RequestsPerMinutePerToken = requestsPerMinute }
+                    Mcp = new() { Port = port.Value, MaxRequestBodyBytes = 1024, RequestsPerMinutePerToken = requestsPerMinute }
                 }));
                 services.AddSingleton<ISecretsStore>(new TestSecrets(token));
                 services.AddSingleton<IStateStore, EmptyState>();
@@ -140,17 +155,22 @@ public sealed class McpHttpTests
                 services.AddSingleton<IIntelligenceScanTrigger, ScanTrigger>();
                 services.AddSingleton<IDiscoveryScanTrigger, ScanTrigger>();
             })
+            .ConfigureThreatInventoryMcp()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<MonitoringService>();
+                services.AddHostedService(provider => provider.GetRequiredService<MonitoringService>());
+            })
             .Build();
         try { await host.StartAsync(); }
         catch { host.Dispose(); throw; }
         return host;
     }
 
-    private static HttpClient CreateClient(IHost host)
-    {
-        var addresses = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
-        return new() { BaseAddress = new(Assert.Single(addresses.Addresses)), Timeout = TimeSpan.FromSeconds(10) };
-    }
+    private static int Port(IHost host) => host.Services.GetRequiredService<IOptions<ThreatInventoryOptions>>().Value.Mcp.Port;
+
+    private static HttpClient CreateClient(IHost host) =>
+        new() { BaseAddress = new($"http://127.0.0.1:{Port(host)}"), Timeout = TimeSpan.FromSeconds(10) };
 
     private static async Task<HttpResponseMessage> SendAsync(HttpClient client, string? token = null,
         Action<HttpRequestMessage>? configure = null, string body = ToolsRequest)
@@ -189,5 +209,18 @@ public sealed class McpHttpTests
     {
         private int _requested;
         public bool TryTrigger() => Interlocked.Exchange(ref _requested, 1) == 0;
+    }
+
+    private sealed class MonitoringService : IHostedService
+    {
+        public bool Started { get; private set; }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            Started = true;
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

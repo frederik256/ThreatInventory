@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.RateLimiting;
@@ -12,14 +13,19 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ModelContextProtocol.AspNetCore;
+using ThreatInventory.Core;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Intelligence;
 
 namespace ThreatInventory.Worker;
 
 public static class McpHosting
 {
     public static IHostBuilder ConfigureThreatInventoryMcp(this IHostBuilder builder) =>
+        builder.ConfigureServices(services => services.AddHostedService<McpListener>());
+
+    internal static IHostBuilder ConfigureMcpTransport(this IHostBuilder builder) =>
         builder.ConfigureWebHost(web => web.UseKestrelCore()
             .UseSetting(WebHostDefaults.PreventHostingStartupKey, "true")
             .ConfigureServices(services =>
@@ -44,8 +50,6 @@ public static class McpHosting
                         else
                             throw new InvalidOperationException("MCP requires a loopback listener.");
                     });
-                services.AddSingleton<McpBearerToken>();
-                services.AddHostedService(provider => provider.GetRequiredService<McpBearerToken>());
                 services.AddRouting();
                 services.AddRateLimiter(_ => { });
                 services.AddOptions<Microsoft.AspNetCore.RateLimiting.RateLimiterOptions>()
@@ -109,38 +113,88 @@ public static class McpHosting
     private static void Http1(ListenOptions listener) => listener.Protocols = HttpProtocols.Http1;
 }
 
-internal sealed class McpBearerToken(ISecretsStore secrets, ILogger<McpBearerToken> logger) : IHostedService
+internal sealed class McpListener(ISecretsStore secrets, IStateStore state, IOptions<ThreatInventoryOptions> options,
+    TimeProvider clock, IIntelligenceScanTrigger intelligence, IDiscoveryScanTrigger discovery,
+    ILoggerFactory loggerFactory, ILogger<McpListener> logger) : IHostedService, IDisposable
 {
-    private const string Prefix = "Bearer ";
-    private byte[]? _digest;
+    private IHost? _listener;
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        McpBearerToken? token = null;
         try
         {
-            var token = (await secrets.LoadAsync(cancellationToken)).McpBearerToken;
-            if (token is { Length: >= 32 and <= 512 } &&
-                token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '~' or '+' or '/' or '='))
-            {
-                _digest = Digest(token.AsSpan());
-                return;
-            }
+            token = McpBearerToken.Create((await secrets.LoadAsync(cancellationToken)).McpBearerToken);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or InvalidDataException or CryptographicException)
         {
         }
-        logger.LogWarning("MCP bearer token is missing, invalid, or unreadable; MCP requests are disabled.");
+        if (token is null)
+        {
+            logger.LogWarning("MCP bearer token is missing, invalid, or unreadable; no MCP listener was started.");
+            return;
+        }
+
+        var listener = new HostBuilder()
+            .ConfigureMcpTransport()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<IHostLifetime, ListenerLifetime>();
+                services.AddSingleton(token);
+                services.AddSingleton(options);
+                services.AddSingleton(state);
+                services.AddSingleton(clock);
+                services.AddSingleton(intelligence);
+                services.AddSingleton(discovery);
+                services.AddSingleton(loggerFactory);
+            })
+            .Build();
+        try
+        {
+            await listener.StartAsync(cancellationToken);
+            _listener = listener;
+        }
+        catch (Exception exception) when (exception is IOException or SocketException or UnauthorizedAccessException)
+        {
+            logger.LogWarning("Could not bind the MCP listener; monitoring will continue without MCP.");
+        }
+        finally
+        {
+            if (_listener is null)
+                listener.Dispose();
+        }
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StopAsync(CancellationToken cancellationToken) =>
+        _listener?.StopAsync(cancellationToken) ?? Task.CompletedTask;
+
+    public void Dispose() => _listener?.Dispose();
+
+    private sealed class ListenerLifetime : IHostLifetime
+    {
+        public Task WaitForStartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+}
+
+internal sealed class McpBearerToken
+{
+    private const string Prefix = "Bearer ";
+    private readonly byte[] _digest;
+
+    private McpBearerToken(byte[] digest) => _digest = digest;
+
+    public static McpBearerToken? Create(string? token) => token is { Length: >= 32 and <= 512 } &&
+        token.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '~' or '+' or '/' or '=')
+            ? new(Digest(token.AsSpan())) : null;
 
     public bool Matches(HttpContext context)
     {
         var values = context.Request.Headers.Authorization;
-        return _digest is { } expected && values.Count == 1 &&
+        return values.Count == 1 &&
             values[0] is { Length: <= 512 + 7 } value && value.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) &&
-            CryptographicOperations.FixedTimeEquals(expected, Digest(value.AsSpan(Prefix.Length)));
+            CryptographicOperations.FixedTimeEquals(_digest, Digest(value.AsSpan(Prefix.Length)));
     }
 
     private static byte[] Digest(ReadOnlySpan<char> token)

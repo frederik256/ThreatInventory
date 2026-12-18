@@ -156,8 +156,9 @@ characters). Using the admin provisioning approach described above, save
 it in `ThreatInventorySecrets.McpBearerToken` while preserving the existing
 SMTP password. For systemd `LoadCredential`, use `mcpBearerToken` at the
 credential source. The worker reads the protected token at startup; restart
-after provisioning or rotation. Missing or invalid tokens leave all MCP calls
-unauthorized. Supply `Authorization: Bearer <token>` on every MCP request.
+after provisioning or rotation. A missing or invalid token leaves MCP off.
+If the listener cannot bind, monitoring and alerts continue without MCP.
+Supply `Authorization: Bearer <token>` on every MCP request.
 Never put the token in the URL, application configuration, or logs.
 
 For a local client, use the loopback URL. For a cloud client, configure a

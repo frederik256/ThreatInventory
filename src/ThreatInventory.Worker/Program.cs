@@ -7,7 +7,6 @@ using ThreatInventory.Worker;
 await Host.CreateDefaultBuilder(args)
     .UseWindowsService(options => options.ServiceName = "ThreatInventory")
     .UseSystemd()
-    .ConfigureThreatInventoryMcp()
     .ConfigureServices((context, services) =>
     {
         services.AddThreatInventoryCore(context.Configuration);
@@ -17,5 +16,6 @@ await Host.CreateDefaultBuilder(args)
         if (OperatingSystem.IsWindows())
             services.AddThreatInventoryWindowsPlatform();
     })
+    .ConfigureThreatInventoryMcp()
     .Build()
     .RunAsync();
