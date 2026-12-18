@@ -233,6 +233,15 @@ public feed freshness. There are no installation, remediation or arbitrary
 command tools; requesting scans and acknowledging findings do not modify
 installed software.
 
+## Deployment runtime
+
+Framework-dependent worker deployments on Windows and Linux require the
+[ASP.NET Core Runtime 10.0](https://dotnet.microsoft.com/download/dotnet/10.0).
+The plain .NET Runtime alone does not include `Microsoft.AspNetCore.App`,
+which the worker needs even when MCP is not configured. Verify that
+`dotnet --list-runtimes` lists both `Microsoft.NETCore.App 10.0.x` and
+`Microsoft.AspNetCore.App 10.0.x` for the worker's architecture.
+
 ## Build and test locally
 
 Install the .NET 10 SDK. For integration tests, run a Docker-compatible engine
