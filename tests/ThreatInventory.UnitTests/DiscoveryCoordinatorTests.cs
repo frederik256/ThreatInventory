@@ -136,6 +136,31 @@ public sealed class DiscoveryCoordinatorTests
             App(DiscoverySource.Registry, name, "3.0", root) with { Id = name, InstallDirectory = root };
     }
 
+    [Fact]
+    public async Task KeepsThirdPartyBinariesSeparateFromTheRegisteredAppAtTheirInstallRoot()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Editor");
+        var parent = App(DiscoverySource.Registry, "Editor", "3.0", root) with
+            { InstallDirectory = root, Vendor = "Acme Inc." };
+        var helper = App(DiscoverySource.FileSystem, "Editor Helper", "2.0", Path.Combine(root, "helper.exe")) with
+            { InstallDirectory = root, Vendor = "Acme" };
+        var bundled = App(DiscoverySource.FileSystem, "Git", "1.0", Path.Combine(root, "git.exe")) with
+            { InstallDirectory = root, Vendor = "The Git Development Community" };
+        var scanner = new Scanner { Snapshot = new([helper, bundled], []) };
+        var store = new StateStore();
+
+        Assert.True(await Coordinator(new Collector { Snapshot = [parent] }, scanner, store, new Clock())
+            .TryTriggerDiscoveryAsync());
+
+        Assert.Equal(2, store.State.Apps.Count);
+        var editor = Assert.Single(store.State.Apps, app => app.ProductName == "Editor");
+        Assert.Contains(editor.Evidence, evidence => evidence.Version == "2.0");
+        Assert.DoesNotContain(editor.Evidence, evidence => evidence.Version == "1.0");
+        var git = Assert.Single(store.State.Apps, app => app.ProductName == "Git");
+        Assert.Equal(bundled.Vendor, git.Vendor);
+        Assert.Equal("1.0", Assert.Single(git.Evidence).Version);
+    }
+
     [Theory]
     [InlineData("Acme", 1)]
     [InlineData(null, 1)]

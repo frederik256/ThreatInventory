@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Control;
+using ThreatInventory.Core.Intelligence;
 using ThreatInventory.Core.Models;
 
 namespace ThreatInventory.Core;
@@ -228,14 +229,16 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             var directory = FullDirectory(binary.InstallDirectory) ??
                 FullDirectory(Path.GetDirectoryName(binary.Evidence.FirstOrDefault(e => e.Location is not null)?.Location));
             int? parent = null;
+            var insideRegisteredRoot = false;
             for (var ancestor = directory; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
             {
                 var candidates = roots[ancestor].ToArray();
                 if (candidates.Length == 0)
                     continue;
-                if (candidates.Length == 1 || candidates.Select(candidate =>
+                insideRegisteredRoot = true;
+                if ((candidates.Length == 1 || candidates.Select(candidate =>
                     (NormalizeProduct(registered[candidate].ProductName), NormalizeProduct(registered[candidate].Vendor ?? "")))
-                    .Distinct().Count() == 1)
+                    .Distinct().Count() == 1) && CompatiblePublisher(registered[candidates[0]], binary))
                     parent = candidates[0];
                 break;
             }
@@ -246,7 +249,7 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
                 group.Add(binary);
             }
             else
-                standalone.Add((InstallRoot(binary.InstallDirectory), binary));
+                standalone.Add((insideRegisteredRoot ? null : InstallRoot(binary.InstallDirectory), binary));
         }
 
         for (var index = 0; index < registered.Length; index++)
@@ -269,6 +272,16 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             yield return AttachEvidence(preferred, files.Where(app => !ReferenceEquals(app, preferred)), keepVendor: false)
                 with { InstallDirectory = group.Key };
         }
+    }
+
+    private static bool CompatiblePublisher(InstalledApp parent, InstalledApp binary)
+    {
+        var parentPublishers = new[] { parent.Vendor, parent.Signer }.Select(FuzzyProductMatcher.Publisher)
+            .Where(name => name.Length > 0).ToArray();
+        var binaryPublishers = new[] { binary.Vendor, binary.Signer }.Select(FuzzyProductMatcher.Publisher)
+            .Where(name => name.Length > 0).ToArray();
+        return parentPublishers.Length == 0 || binaryPublishers.Length == 0 ||
+            parentPublishers.Intersect(binaryPublishers, StringComparer.Ordinal).Any();
     }
 
     private static InstalledApp AttachEvidence(InstalledApp app, IEnumerable<InstalledApp> children, bool keepVendor)
