@@ -243,6 +243,15 @@ jobs:
           - **Checksums:** \`SHA256SUMS.txt\`
           EOF
 
+          if [ -f CHANGELOG.md ]; then
+            awk -v version="$VERSION" '
+              $0 == "## [" version "]" { print ""; print "## Changes in " version; found = 1; next }
+              found && /^## / { exit }
+              found && /^\[[^]]+\]: / { exit }
+              found { print }
+            ' CHANGELOG.md >> release-notes.md
+          fi
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
             if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ]; then
