@@ -49,6 +49,9 @@ public sealed class McpUpdateToolsTests
     }
 
     [Theory]
+    [InlineData("2026-12-19T10:00")]
+    [InlineData("2026-12-19T10:00Z")]
+    [InlineData("2026-12-19T16:00+06:00")]
     [InlineData("2026-12-19T10:00:00")]
     [InlineData("2026-12-19T10:00:00Z")]
     [InlineData("2026-12-19T16:00:00+06:00")]

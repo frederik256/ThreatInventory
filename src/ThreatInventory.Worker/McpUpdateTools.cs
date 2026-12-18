@@ -74,7 +74,8 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
         ValidateId(findingId);
         if (string.IsNullOrWhiteSpace(reason) || reason.Length > 256 || reason.Any(char.IsControl))
             throw new McpException("A snooze reason must contain 1 to 256 characters and no control characters.");
-        if (!DateTimeOffset.TryParseExact(untilUtc, ["yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK"],
+        if (!DateTimeOffset.TryParseExact(untilUtc,
+            ["yyyy-MM-dd'T'HH:mmK", "yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK"],
             CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expiry))
             throw new McpException("Use an ISO 8601 timestamp for untilUtc.");
         var saved = false;
