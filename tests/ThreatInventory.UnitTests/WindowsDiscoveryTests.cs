@@ -99,6 +99,31 @@ public sealed class WindowsDiscoveryTests
     }
 
     [Fact]
+    public async Task WingetParsesSingleSpaceHeadingsAndWideProductNames()
+    {
+        var collector = new WindowsWingetAppCollector(new PackageCommands("""
+            Name Id         Version Available Source
+            ----------------------------------------
+            应用 Vendor.App 1.2     2.0       winget
+            📦é  Vendor.Box 3.4               winget
+            """));
+        var apps = await collector.CollectAsync();
+        Assert.Collection(apps,
+            app =>
+            {
+                Assert.Equal("应用", app.ProductName);
+                Assert.Equal("Vendor.App", app.Id);
+                Assert.Equal("1.2", app.InstalledVersion);
+            },
+            app =>
+            {
+                Assert.Equal("📦é", app.ProductName);
+                Assert.Equal("Vendor.Box", app.Id);
+                Assert.Equal("3.4", app.InstalledVersion);
+            });
+    }
+
+    [Fact]
     public void ReadsVersionFromAnActualPortableExecutable()
     {
         using var file = File.OpenRead(typeof(WindowsDiscoveryTests).Assembly.Location);

@@ -65,18 +65,23 @@ internal sealed partial class WindowsWingetAppCollector(IWindowsPackageCommands 
         var separator = Array.FindIndex(rows, row => row.Length >= 5 && row.All(character => character == '-'));
         if (separator <= 0)
             return null;
-        var columns = ColumnStarts().Matches(rows[separator - 1]);
-        if (columns.Count < 3)
+        var header = rows[separator - 1];
+        var named = KnownColumns().Match(header);
+        var starts = named.Success
+            ? named.Groups["column"].Captures.Select(column => column.Index)
+            : PaddedColumns().Matches(header).Select(column => column.Index);
+        var columns = starts.Select(index => WingetColumnWidth.Measure(header.AsSpan(0, index))).ToArray();
+        if (columns.Length < 3)
             return null;
 
         var apps = new List<InstalledApp>();
         foreach (var row in rows.Skip(separator + 1))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (row.Length <= columns[2].Index)
+            if (WingetColumnWidth.OffsetAt(row, columns[2]) == row.Length)
                 continue;
-            string Cell(int index) => row[columns[index].Index..
-                (index + 1 < columns.Count ? Math.Min(columns[index + 1].Index, row.Length) : row.Length)].Trim();
+            string Cell(int index) => row[WingetColumnWidth.OffsetAt(row, columns[index])..
+                (index + 1 < columns.Length ? WingetColumnWidth.OffsetAt(row, columns[index + 1]) : row.Length)].Trim();
 
             var (name, id, version) = (Cell(0), Cell(1), Cell(2));
             if (name.Length > 0 && id.Length > 0 && version.Length > 0 &&
@@ -87,6 +92,10 @@ internal sealed partial class WindowsWingetAppCollector(IWindowsPackageCommands 
         return apps;
     }
 
+    [GeneratedRegex(@"^\s*(?<column>Name)\s+(?<column>Id)\s+(?<column>Version)(?:\s+(?<column>Available))?(?:\s+(?<column>Source))?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex KnownColumns();
+
     [GeneratedRegex(@"(?<=^|\s{2})\S")]
-    private static partial Regex ColumnStarts();
+    private static partial Regex PaddedColumns();
 }
