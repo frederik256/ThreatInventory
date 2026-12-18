@@ -41,6 +41,11 @@ public sealed class ControlPipeServer(IOptions<ThreatInventoryOptions> options, 
             PipeAccessRights.FullControl, AccessControlType.Deny));
         Grant(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null));
         Grant(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null));
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            if (identity.User is { } sid)
+                Grant(sid);
+        }
         if (!string.IsNullOrWhiteSpace(settings.ServiceAccount))
             Grant(new NTAccount(settings.ServiceAccount));
 

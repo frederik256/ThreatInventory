@@ -84,7 +84,8 @@ and filesystem paths are only available on the admin channel.
 
 - **Windows:** Run the CLI in an elevated terminal. The local named pipe is
   `ThreatInventory` by default and grants access to Administrators, LocalSystem
-  and the configured service account. Use `--pipe NAME` if the worker is
+  and the worker's own identity, as well as the configured service account if
+  one is specified. Use `--pipe NAME` if the worker is
   configured with a different `ThreatInventory:ControlPipe:PipeName`. If a
   dedicated service account owns the pipe, set the CLI environment variable
   `ThreatInventory__ServiceAccount` to that account so the CLI can verify its
