@@ -4,8 +4,7 @@ public sealed class ThreatInventoryOptions
 {
     public const string SectionName = "ThreatInventory";
 
-    public string DataDirectory { get; set; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ThreatInventory");
+    public string DataDirectory { get; set; } = GetDefaultDataDirectory();
     public string? StatePath { get; set; }
     public string? SecretsPath { get; set; }
     public string? ServiceAccount { get; set; }
@@ -17,6 +16,21 @@ public sealed class ThreatInventoryOptions
 
     internal string ResolvedStatePath => StatePath ?? Path.Combine(DataDirectory, "state.json");
     internal string ResolvedSecretsPath => SecretsPath ?? Path.Combine(DataDirectory, "secrets.dat");
+
+    private static string GetDefaultDataDirectory()
+    {
+        var directory = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(directory))
+        {
+            directory = OperatingSystem.IsWindows()
+                ? Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData,
+                    Environment.SpecialFolderOption.DoNotVerify)
+                : "/var/lib";
+        }
+
+        return Path.Combine(directory, "ThreatInventory");
+    }
 }
 
 public sealed class DiscoveryOptions

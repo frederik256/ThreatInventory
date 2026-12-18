@@ -28,6 +28,14 @@ public sealed class ConfigurationTests
         Assert.Null(typeof(McpOptions).GetProperty("BearerToken"));
     }
 
+    [Fact]
+    public void DefaultDataDirectoryIsFullyQualified()
+    {
+        var options = new ThreatInventoryOptions();
+
+        Assert.True(Path.IsPathFullyQualified(options.DataDirectory));
+    }
+
     [Theory]
     [InlineData("localhost", true)]
     [InlineData("::1", true)]
