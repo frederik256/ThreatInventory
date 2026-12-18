@@ -40,8 +40,14 @@ evaluate it. Linux discovery is not yet implemented.
 On Windows, set `Discovery:ScanRoots` to a list of fully qualified directories,
 including roots on different drives if needed. The system Windows directory is
 excluded, and you can add `Discovery:ExcludePaths` and `Discovery:ExcludeGlobs`.
-Scans run concurrently across volumes, bounded by `Discovery:MaxConcurrencyPerDisk`
-and `Discovery:MaxPeHeaderReadBytes`; reparse points are skipped by default.
+Scans run concurrently across volumes, with up to four concurrent operations
+per volume by default (`Discovery:MaxConcurrencyPerDisk`). Filesystem discovery
+only opens Windows program binaries (`.exe`, `.dll`, `.sys`, `.ocx`, `.scr`,
+`.cpl`, `.drv`, and `.efi`, case-insensitive), and caps metadata reads with
+`Discovery:MaxPeHeaderReadBytes`. The filesystem watcher uses the same extensions;
+changes that only notify on a directory name, such as moving an entire folder,
+may be picked up at the next full scan. Reparse points are skipped by default
+as the scanner traverses each directory.
 Discovery uses the service identity's read permissions, skips unreadable paths,
 and does not elevate itself. It does not implement Windows backup-mode reads;
 granting `SeBackupPrivilege` is not supported or required.

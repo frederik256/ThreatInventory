@@ -86,7 +86,7 @@ internal sealed class FileSystemInstallSignals(IOptions<ThreatInventoryOptions> 
         var subscriptions = new InstallSignalSubscriptions();
         void Signal(string path, bool removal)
         {
-            if (policy.IsInScope(path))
+            if (ScanPaths.IsProgramFile(path) && policy.IsInScope(path))
                 publish(new InstallChange("", removal) { Source = DiscoverySource.FileSystem, Path = path });
         }
 
@@ -104,8 +104,7 @@ internal sealed class FileSystemInstallSignals(IOptions<ThreatInventoryOptions> 
                     continue;
                 watcher = new FileSystemWatcher(root)
                 {
-                    IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName |
-                        NotifyFilters.LastWrite
+                    IncludeSubdirectories = true, NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite
                 };
                 watcher.Created += (_, args) => Signal(args.FullPath, false);
                 watcher.Changed += (_, args) => Signal(args.FullPath, false);

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -166,28 +167,52 @@ public sealed class WindowsDiscoveryTests
     }
 
     [Fact]
-    public async Task FileSystemSignalIncludesInPlaceWritesToNonstandardExtensions()
+    public async Task FileSystemSignalFiltersWritesAndBothSidesOfRenamesByProgramExtension()
     {
         var directory = Directory.CreateTempSubdirectory("threatinventory-");
         try
         {
-            var path = Path.Combine(directory.FullName, "portable.bin");
+            var path = Path.Combine(directory.FullName, "portable.EXE");
+            var ignored = Path.Combine(directory.FullName, "portable.bin");
+            var renamed = Path.Combine(directory.FullName, "installed.DLL");
             await File.WriteAllTextAsync(path, "before");
+            await File.WriteAllTextAsync(ignored, "before");
             var settings = new ThreatInventoryOptions { Discovery = new DiscoveryOptions { ScanRoots = [directory.FullName] } };
             var source = new FileSystemInstallSignals(Options.Create(settings),
                 NullLogger<FileSystemInstallSignals>.Instance);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var change = new TaskCompletionSource<InstallChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var removal = new TaskCompletionSource<InstallChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var addition = new TaskCompletionSource<InstallChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var signals = new ConcurrentQueue<InstallChange>();
             using var subscription = source.Subscribe(signal =>
             {
+                signals.Enqueue(signal);
                 if (signal.Path == path)
-                    change.TrySetResult(signal);
+                {
+                    if (signal.IsRemoval)
+                        removal.TrySetResult(signal);
+                    else
+                        change.TrySetResult(signal);
+                }
+                if (signal.Path == renamed && !signal.IsRemoval)
+                    addition.TrySetResult(signal);
             }, timeout.Token);
 
+            await File.AppendAllTextAsync(ignored, "after", timeout.Token);
             await File.AppendAllTextAsync(path, "after", timeout.Token);
             var signal = await change.Task.WaitAsync(timeout.Token);
             Assert.False(signal.IsRemoval);
             Assert.Equal(DiscoverySource.FileSystem, signal.Source);
+
+            File.Delete(ignored);
+            File.Move(path, ignored);
+            var removed = await removal.Task.WaitAsync(timeout.Token);
+            Assert.True(removed.IsRemoval);
+            File.Move(ignored, renamed);
+            var added = await addition.Task.WaitAsync(timeout.Token);
+            Assert.False(added.IsRemoval);
+            Assert.DoesNotContain(signals, item => item.Path == ignored);
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -196,7 +221,7 @@ public sealed class WindowsDiscoveryTests
     public async Task ScannerSkipsExcludedSymlinkedAndUnreadablePaths()
     {
         var root = Path.Combine(Path.GetTempPath(), "discovery");
-        var included = Path.Combine(root, "app.bin");
+        var included = Path.Combine(root, "app.EXE");
         var blocked = Path.Combine(root, "blocked");
         var ignored = Path.Combine(root, "excluded");
         var glob = Path.Combine(root, "cache");
@@ -222,6 +247,66 @@ public sealed class WindowsDiscoveryTests
         var processed = 0;
         await Scanner(files, reader).ScanSnapshotAsync(options, null, () => Interlocked.Increment(ref processed), default);
         Assert.Equal(1, processed);
+    }
+
+    [Fact]
+    public async Task ScannerOnlyOpensProgramFilesAndChecksEachTraversedDirectoryOnce()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "discovery");
+        var folder = Path.Combine(root, "ordinary.folder");
+        var executable = Path.Combine(folder, "app.EXE");
+        var library = Path.Combine(folder, "interop.dll");
+        var attributeReads = new ConcurrentDictionary<string, int>();
+        var opened = new ConcurrentBag<string>();
+        var files = new ScanFileSystemStub
+        {
+            Directories = [root, folder],
+            Children = new()
+            {
+                [root] = [folder],
+                [folder] = [executable, library, Path.Combine(folder, "notes.txt"), Path.Combine(folder, "tool"),
+                    Path.Combine(folder, "script.ps1"), Path.Combine(folder, "installer.msi")]
+            },
+            ReadAttributes = path => attributeReads.AddOrUpdate(path, 1, (_, reads) => reads + 1),
+            OpenFile = path =>
+            {
+                opened.Add(path);
+                return new MemoryStream();
+            }
+        };
+
+        var result = await Scanner(files, new PeReaderStub()).ScanAsync(new DiscoveryOptions { ScanRoots = [root] });
+
+        Assert.Equal(new[] { executable, library }, opened.Order());
+        Assert.Equal(2, result.Count);
+        Assert.Equal(1, attributeReads[root]);
+        Assert.Equal(1, attributeReads[folder]);
+        Assert.Equal(1, attributeReads[executable]);
+        Assert.Equal(1, attributeReads[library]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScannerSkipsScopedTargetsUnderReparseParents(bool scanDirectory)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "discovery");
+        var link = Path.Combine(root, "link");
+        var folder = Path.Combine(link, "folder");
+        var file = Path.Combine(folder, "app.exe");
+        var files = new ScanFileSystemStub
+        {
+            Directories = [root, folder],
+            Links = [link],
+            Children = new() { [folder] = [file] },
+            OpenFile = _ => throw new InvalidOperationException("Opened a file through a reparse point.")
+        };
+
+        var result = await Scanner(files, new PeReaderStub()).ScanSnapshotAsync(
+            new DiscoveryOptions { ScanRoots = [root] }, [scanDirectory ? folder : file], default);
+
+        Assert.Empty(result.Apps);
+        Assert.Empty(result.UnreadablePaths);
     }
 
     [Fact]
@@ -255,13 +340,13 @@ public sealed class WindowsDiscoveryTests
     public async Task ScannerReadsDifferentVolumesTogetherButKeepsSameVolumeWorkBounded()
     {
         var root = Path.Combine(Path.GetTempPath(), "discovery");
-        var first = Path.Combine(root, "first");
-        var alias = Path.Combine(root, "alias");
-        var second = Path.Combine(root, "second");
+        var first = Path.Combine(root, "first.exe");
+        var alias = Path.Combine(root, "alias.dll");
+        var second = Path.Combine(root, "second.exe");
         using var overlap = new Barrier(2);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var volumes = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
-        var firstSeen = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+        var volumes = new ConcurrentDictionary<string, int>();
+        var firstSeen = new ConcurrentDictionary<string, byte>();
         var files = new ScanFileSystemStub
         {
             VolumeFor = path => path == second ? "second" : "first",
@@ -312,11 +397,16 @@ public sealed class WindowsDiscoveryTests
         public Dictionary<string, string[]> Children { get; init; } = new();
         public Dictionary<string, string> LinkTargets { get; init; } = new();
         public Func<string, string> VolumeFor { get; init; } = _ => "volume";
+        public Action<string>? ReadAttributes { get; init; }
         public Func<string, Stream> OpenFile { get; init; } = _ => new MemoryStream();
         public string Volume(string path) => VolumeFor(path);
-        public FileAttributes Attributes(string path) => Unreadable.Contains(path) ? throw new UnauthorizedAccessException() :
-            Links.Contains(path) ? FileAttributes.Directory | FileAttributes.ReparsePoint :
-            Directories.Contains(path) ? FileAttributes.Directory : FileAttributes.Normal;
+        public FileAttributes Attributes(string path)
+        {
+            ReadAttributes?.Invoke(path);
+            return Unreadable.Contains(path) ? throw new UnauthorizedAccessException() :
+                Links.Contains(path) ? FileAttributes.Directory | FileAttributes.ReparsePoint :
+                Directories.Contains(path) ? FileAttributes.Directory : FileAttributes.Normal;
+        }
         public IEnumerable<string> Entries(string path) => Children.GetValueOrDefault(path) ??
             throw new InvalidOperationException("An excluded directory was traversed.");
         public string? ResolveDirectoryLink(string path) => LinkTargets.GetValueOrDefault(path) ??
