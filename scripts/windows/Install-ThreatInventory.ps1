@@ -156,7 +156,7 @@ function Get-InstallerConfiguration {
         $item = Get-Item -LiteralPath $Path -Force
         Assert-PlainItem $item
         if ($item.PSIsContainer) { throw 'Expected a Windows service settings file.' }
-        $json = Get-Content -LiteralPath $Path -Raw
+        $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
         $pattern = '"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/'
         $json = [regex]::Replace($json, $pattern, {
             param($match)
@@ -269,7 +269,7 @@ try {
 
     $stagedConfig = Join-Path $workerRoot ('.appsettings-' + [guid]::NewGuid() + '.tmp')
     try {
-        Set-Content -LiteralPath $stagedConfig -Value $configJson -Encoding UTF8
+        [IO.File]::WriteAllText($stagedConfig, $configJson, [Text.UTF8Encoding]::new($false))
         Set-Acl -LiteralPath $stagedConfig -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
         if (Test-Path -LiteralPath $configPath) {
             Set-Acl -LiteralPath $configPath -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
