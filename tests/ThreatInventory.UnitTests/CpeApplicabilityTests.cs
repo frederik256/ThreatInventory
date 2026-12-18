@@ -34,7 +34,8 @@ public sealed class CpeApplicabilityTests
         Assert.Equal(expected, resolved?.Product);
         if (key == "firefox-esr")
         {
-            Assert.Equal("esr", resolved?.Update);
+            Assert.Null(resolved?.Update);
+            Assert.Equal("esr", resolved?.SoftwareEdition);
             Assert.Equal("128.2", resolved?.Version);
         }
     }
@@ -53,6 +54,49 @@ public sealed class CpeApplicabilityTests
         Assert.Equal("libreoffice", CpeDesktopIdentity.Resolve(evaluated)?.Product);
         Assert.Null(CpeDesktopIdentity.Resolve(app with { IntelligenceProductKey = "another-product" }));
     }
+
+    [Theory]
+    [InlineData("firefox", "131.0.1", "Applicable")]
+    [InlineData("firefox", "131.0.2", "NotApplicable")]
+    [InlineData("firefox-esr", "115.16.0esr", "Applicable")]
+    [InlineData("firefox-esr", "115.16.1esr", "NotApplicable")]
+    [InlineData("firefox-esr", "128.3.0esr", "Applicable")]
+    [InlineData("firefox-esr", "128.3.1esr", "NotApplicable")]
+    public void MatchesNvdFirefoxCriteriaForCve20249680(string key, string version, string expected)
+    {
+        using var fixture = JsonDocument.Parse("""
+            [{"nodes":[{"operator":"OR","negate":false,"cpeMatch":[
+              {"vulnerable":true,"criteria":"cpe:2.3:a:mozilla:firefox:*:*:*:*:esr:*:*:*","versionEndExcluding":"115.16.1"},
+              {"vulnerable":true,"criteria":"cpe:2.3:a:mozilla:firefox:*:*:*:*:-:*:*:*","versionEndExcluding":"131.0.2"},
+              {"vulnerable":true,"criteria":"cpe:2.3:a:mozilla:firefox:*:*:*:*:esr:*:*:*","versionStartIncluding":"128.1.0","versionEndExcluding":"128.3.1"},
+              {"vulnerable":true,"criteria":"cpe:2.3:a:mozilla:thunderbird:*:*:*:*:*:*:*:*","versionEndExcluding":"115.16.0"},
+              {"vulnerable":true,"criteria":"cpe:2.3:a:mozilla:thunderbird:*:*:*:*:*:*:*:*","versionStartIncluding":"128.0.1","versionEndExcluding":"128.3.1"},
+              {"vulnerable":true,"criteria":"cpe:2.3:a:mozilla:thunderbird:131.0:*:*:*:*:*:*:*"}
+            ]}]},{"nodes":[{"operator":"OR","negate":false,"cpeMatch":[
+              {"vulnerable":true,"criteria":"cpe:2.3:o:debian:debian_linux:11.0:*:*:*:*:*:*:*"}
+            ]}]}]
+            """);
+        Assert.Equal(expected, CpeApplicability.Assess(fixture.RootElement, ResolveFirefox(key, version)).ToString());
+    }
+
+    [Theory]
+    [InlineData("cpe:2.3:a:mozilla:firefox:*:*:*:*:esr:*:*:*")]
+    [InlineData("cpe:2.3:a:mozilla:firefox_esr:*:*:*:*:*:*:*:*")]
+    public void EsrOnlyCriteriaExcludeStandardFirefox(string criteria)
+    {
+        using var fixture = JsonDocument.Parse($"[{Node("OR", Leaf(criteria))}]");
+        Assert.True(CpeApplicability.MightContainCuratedProduct(criteria));
+        Assert.Equal(CpeAssessment.Applicable,
+            CpeApplicability.Assess(fixture.RootElement, ResolveFirefox("firefox-esr", "128.2esr")));
+        Assert.Equal(CpeAssessment.NotApplicable,
+            CpeApplicability.Assess(fixture.RootElement, ResolveFirefox("firefox", "128.2")));
+    }
+
+    private static CpeDesktopIdentity ResolveFirefox(string key, string version) =>
+        Assert.IsType<CpeDesktopIdentity>(CpeDesktopIdentity.Resolve(new("firefox", "Mozilla Firefox", version)
+        {
+            IntelligenceProductKey = key, Vendor = "Mozilla"
+        }));
 
     [Theory]
     [InlineData("versionStartIncluding", "128.2", "Applicable")]

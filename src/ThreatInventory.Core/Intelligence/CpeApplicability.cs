@@ -86,13 +86,16 @@ internal static class CpeApplicability
             Split(value.GetString()!) is not { } parts)
             return new(CpeAssessment.Unknown, negated ? CpeAssessment.NotApplicable : CpeAssessment.Unknown);
 
-        var product = And(Match(parts[0], "a"), And(Match(parts[1], target.Vendor), Match(parts[2], target.Product)));
+        var productName = Match(parts[2], target.Product);
+        if (target.ProductAlias is { } alias)
+            productName = Or(productName, Match(parts[2], alias));
+        var product = And(Match(parts[0], "a"), And(Match(parts[1], target.Vendor), productName));
         var truth = CpeAssessment.Unknown;
         if (product == CpeAssessment.Applicable)
         {
             truth = And(Match(parts[3], target.Version), Match(parts[4], target.Update));
             for (var i = 5; i < parts.Length; i++)
-                truth = And(truth, Match(parts[i], null));
+                truth = And(truth, Match(parts[i], i == 7 ? target.SoftwareEdition : null));
             foreach (var (bound, minimum, inclusive) in Bounds)
                 if (criterion.TryGetProperty(bound, out var limit))
                     truth = And(truth, CheckBound(target.Version, limit, minimum, inclusive));
@@ -149,8 +152,8 @@ internal static class CpeApplicability
             return CpeAssessment.Applicable;
         if (observed is null)
             return CpeAssessment.Unknown;
-        if (pattern == "-")
-            return CpeAssessment.NotApplicable;
+        if (pattern == "-" || observed == "-")
+            return pattern == observed ? CpeAssessment.Applicable : CpeAssessment.NotApplicable;
         if (!pattern.Contains('*') && !pattern.Contains('?') && !pattern.Contains('\\'))
             return pattern.Equals(observed, StringComparison.OrdinalIgnoreCase)
                 ? CpeAssessment.Applicable : CpeAssessment.NotApplicable;

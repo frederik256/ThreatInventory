@@ -2,9 +2,13 @@ using ThreatInventory.Core.Models;
 
 namespace ThreatInventory.Core.Intelligence;
 
-internal sealed record CpeDesktopIdentity(string Vendor, string Product, string Version, string? Update)
+internal sealed record CpeDesktopIdentity(string Vendor, string Product, string Version, string? Update,
+    string? SoftwareEdition = null)
 {
-    internal const int MappingRevision = 1;
+    internal const int MappingRevision = 2;
+
+    internal string? ProductAlias => Vendor == "mozilla" && Product == "firefox" && SoftwareEdition == "esr"
+        ? "firefox_esr" : null;
 
     internal static CpeDesktopIdentity? Resolve(InstalledApp app)
     {
@@ -15,7 +19,7 @@ internal sealed record CpeDesktopIdentity(string Vendor, string Product, string 
         return CatalogKey(app) switch
         {
             "chrome" when name == "chrome" && Verified("google") => Numeric("google", "chrome", version),
-            "firefox" when name == "firefox" && Verified("mozilla") => Numeric("mozilla", "firefox", version),
+            "firefox" when name == "firefox" && Verified("mozilla") => Numeric("mozilla", "firefox", version, "-"),
             "firefox-esr" when name is "firefox" or "firefox-esr" && Verified("mozilla") =>
                 Numeric("mozilla", "firefox", version.EndsWith("esr", StringComparison.OrdinalIgnoreCase)
                     ? version[..^3] : version, "esr"),
@@ -43,9 +47,10 @@ internal sealed record CpeDesktopIdentity(string Vendor, string Product, string 
             CpeApplicability.IsNumericVersion(name[prefix.Length..]);
     }
 
-    private static CpeDesktopIdentity? Numeric(string vendor, string product, string version, string? update = null) =>
-        CpeApplicability.IsNumericVersion(version) ? new(vendor, product, version, update) : null;
+    private static CpeDesktopIdentity? Numeric(string vendor, string product, string version, string? softwareEdition = null) =>
+        CpeApplicability.IsNumericVersion(version) ? new(vendor, product, version, null, softwareEdition) : null;
 
     internal static IReadOnlyList<(string Vendor, string Product)> Products { get; } =
-        [("google", "chrome"), ("mozilla", "firefox"), ("blender", "blender"), ("libreoffice", "libreoffice")];
+        [("google", "chrome"), ("mozilla", "firefox"), ("mozilla", "firefox_esr"),
+            ("blender", "blender"), ("libreoffice", "libreoffice")];
 }
