@@ -263,7 +263,9 @@ documentation, and Windows installer script on `windows-latest` and
 
 ## Install as a Windows service
 
-Download a Windows release archive (which already contains `worker`, `cli`, and
+Download a Windows release archive from
+[GitHub Releases](https://github.com/frederik256/ThreatInventory/releases)
+(which already contains `worker`, `cli`, and
 `scripts\windows\Install-ThreatInventory.ps1`), or publish the worker and CLI
 from the repo with the .NET 10 SDK, then run the installer from an elevated
 64-bit PowerShell session on the Windows host. Use the host's RID (these
