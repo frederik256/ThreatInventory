@@ -111,6 +111,77 @@ public sealed class ProductCatalogTests
     }
 
     [Fact]
+    public async Task QueriesBulkFeedsBeforeOsvAndFuzzyMatchesOnlyCoveredProducts()
+    {
+        var settings = Options.Create(new ThreatInventoryOptions
+        {
+            Intelligence = new()
+            {
+                OsvPackages = { ["Acme Delta Archive Sync Utility"] = new() { Ecosystem = "npm", Name = "acme-sync" } }
+            }
+        });
+        var time = new Clock();
+        var requests = new List<string>();
+        using var http = new FeedHttpClient(new HttpClient(new Handler(request =>
+        {
+            var host = request.RequestUri!.Host;
+            requests.Add(host);
+            var response = host switch
+            {
+                "versionhistory.googleapis.com" => """{"releases":[{"version":"131.0"}]}""",
+                "product-details.mozilla.org" => """{"LATEST_FIREFOX_VERSION":"131.0"}""",
+                "endoflife.date" => """
+                    {"result":[{"name":"acme-delta-archive-sync-utility","publisher":"Acme",
+                    "releases":[{"name":"2","latest":{"name":"2.0"}}]}]}
+                    """,
+                "www.cisa.gov" => """{"vulnerabilities":[]}""",
+                "api.osv.dev" => """{"results":[{}]}""",
+                _ => throw new InvalidOperationException(host)
+            };
+            return new(HttpStatusCode.OK) { Content = new StringContent(response) };
+        })), settings, time);
+        var catalog = new ProductCatalog(http, settings, time, NullLogger<ProductCatalog>.Instance);
+        var store = new Store
+        {
+            State = new()
+            {
+                Apps = [new("sync", "Acme Delta Archive Sync", "1.0") { Vendor = "Acme" },
+                        new("browser", "Browser Chrome Google", "130.0") { Vendor = "Google" },
+                        new("uncovered", "Uncovered Tool", "1.0")],
+                FeedCache = [new(ProductCatalog.FeedName, time.GetUtcNow())
+                {
+                    SourceUrl = settings.Value.Intelligence.WingetCatalogUrl,
+                    Payload = """
+                        [{"Id":"Acme.Delta","Name":"Acme Delta Archive Sync","Publisher":"Acme"},
+                         {"Id":"Google.Chrome","Name":"Google Chrome Browser","Publisher":"Google"},
+                         {"Id":"Other.Uncovered","Name":"Uncovered Tool","Publisher":"Other"}]
+                        """u8.ToArray()
+                }]
+            }
+        };
+        IIntelligenceFeed[] feeds = [new OsvFeed(http, settings, time), new EndOfLifeFeed(http, settings, time),
+            new MozillaReleaseFeed(http, settings), new ChromeReleaseFeed(http, settings), new KevFeed(http, settings)];
+
+        await new IntelligenceEngine(store, feeds, time, NullLogger<IntelligenceEngine>.Instance, catalog).RunAsync();
+
+        Assert.Equal(5, requests.Count);
+        Assert.Equal("api.osv.dev", requests[^1]);
+        var findings = store.State.Findings.ToDictionary(finding => finding.AppId);
+        Assert.Equal(2, findings.Count);
+        Assert.Equal("2.0", findings["sync"].RecommendedVersion);
+        Assert.Equal("131.0", findings["browser"].RecommendedVersion);
+        Assert.Equal(ChromeReleaseFeed.FeedName, findings["browser"].Freshness?.FeedName);
+    }
+
+    [Fact]
+    public void WinGetAloneDoesNotCreateFuzzyCandidates()
+    {
+        var lookup = new ProductCatalog.Lookup([], [new("Other.Uncovered", "Uncovered Tool", "Other")]);
+
+        Assert.Equal("tool-uncovered", lookup.Resolve(new("app", "Tool Uncovered", "1.0") { Vendor = "Other" }));
+    }
+
+    [Fact]
     public async Task WingetAliasesBridgeToCachedLifecycleProductsAndOfflineFallback()
     {
         var settings = Options.Create(new ThreatInventoryOptions());

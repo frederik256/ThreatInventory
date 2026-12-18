@@ -210,13 +210,16 @@ such as Program Files and `/usr` are not app roots. Findings stay attached to
 the application, but intelligence checks every distinct version reported by
 its registration or binaries.
 
-Intelligence maps normalized names and aliases from endoflife.date and the
-public WinGet community catalog. It uses the recorded publisher or, when
-missing, the embedded signing certificate's subject name to distinguish
-products. It ignores architecture and locale suffixes and can match similar
-name tokens; a generic name needs a matching publisher, and conflicting
-publishers are rejected. An embedded signer name is an identity hint, not
-verification that a binary is trusted.
+Each run refreshes the Mozilla and Chrome release lists, the endoflife.date
+product list, and CISA KEV before matching installed apps. Fuzzy matching
+considers only products from the release and lifecycle lists or explicitly
+configured for OSV. The public WinGet community catalog can add aliases and
+publisher information for those products, but does not add products to check.
+Matching ignores architecture and locale suffixes and can match similar name
+tokens. It uses the recorded publisher or, when missing, the embedded signing
+certificate's subject name: a generic name needs a matching publisher, and
+conflicting publishers are rejected. An embedded signer name is an identity
+hint, not verification that a binary is trusted.
 
 OSV queries only explicitly approved package coordinates, not arbitrary display
 names, host paths, or the full inventory. Set, for example,

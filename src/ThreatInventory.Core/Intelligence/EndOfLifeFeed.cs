@@ -33,11 +33,19 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
     internal static ProductCatalog.Product[] CatalogProducts(FeedCacheEntry snapshot)
     {
         using var document = FeedHttpClient.Parse(snapshot);
-        return document.RootElement.RequiredArray("result").Where(product => product.Text("name") is not null)
-            .Select(product => new ProductCatalog.Product(ProductIdentity.CanonicalName(product.Text("name")!),
-                product.Array("aliases").Where(alias => alias.ValueKind == JsonValueKind.String)
-                    .Select(alias => alias.GetString()!).Append(product.Text("label") ?? "").ToArray(),
-                product.Text("publisher"))).ToArray();
+        var products = new List<ProductCatalog.Product>();
+        foreach (var product in document.RootElement.RequiredArray("result"))
+        {
+            if (product.Text("name") is not { } name)
+                continue;
+            var key = ProductIdentity.CanonicalName(name);
+            var publisher = product.Text("publisher");
+            products.Add(new(key, product.Array("aliases").Where(alias => alias.ValueKind == JsonValueKind.String)
+                .Select(alias => alias.GetString()!).Append(product.Text("label") ?? "").ToArray(), publisher));
+            if (key == "firefox" && product.Array("releases").Any(cycle => cycle.True("isLts")))
+                products.Add(new("firefox-esr", [], publisher));
+        }
+        return products.ToArray();
     }
 
     internal IntelligenceFeedResult QueryResolved(IReadOnlyList<InstalledApp> apps, FeedCacheEntry snapshot)

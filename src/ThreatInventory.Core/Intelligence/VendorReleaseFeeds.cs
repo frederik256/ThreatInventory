@@ -17,11 +17,32 @@ public abstract class VendorReleaseFeed(FeedHttpClient http, string name, string
         var installed = apps.Select(ProductIdentity.Key).Where(products.Contains).ToHashSet(StringComparer.Ordinal);
         if (installed.Count == 0)
             return new([], cache);
+        var refreshed = await RefreshAsync(cache, cancellationToken).ConfigureAwait(false);
+        return ForInstalled(refreshed, installed);
+    }
+
+    internal async Task<IntelligenceFeedResult> RefreshAsync(FeedCacheEntry? cache, CancellationToken cancellationToken)
+    {
         var snapshot = await http.GetAsync(Name, url, cache, cancellationToken).ConfigureAwait(false);
+        return new([], snapshot) { Releases = ParseReleases(snapshot) };
+    }
+
+    internal IReadOnlyList<ProductRelease> CachedReleases(FeedCacheEntry? cache) =>
+        cache?.SourceUrl == url && cache.Payload is not null ? ParseReleases(cache) : [];
+
+    internal IntelligenceFeedResult QueryResolved(IReadOnlyList<InstalledApp> apps, IntelligenceFeedResult refreshed) =>
+        ForInstalled(refreshed, apps.Select(ProductIdentity.Key).Where(products.Contains).ToHashSet(StringComparer.Ordinal));
+
+    private static IntelligenceFeedResult ForInstalled(IntelligenceFeedResult refreshed, HashSet<string> installed)
+    {
+        var releases = refreshed.Releases.Where(release => installed.Contains(release.Product)).ToArray();
+        return refreshed with { Releases = releases, IsComplete = releases.Length == installed.Count };
+    }
+
+    private ProductRelease[] ParseReleases(FeedCacheEntry snapshot)
+    {
         using var document = FeedHttpClient.Parse(snapshot);
-        var releases = ReadReleases(document.RootElement, snapshot).Where(release => installed.Contains(release.Product))
-            .ToArray();
-        return new([], snapshot) { Releases = releases, IsComplete = releases.Length == installed.Count };
+        return ReadReleases(document.RootElement, snapshot).ToArray();
     }
 
     protected abstract IEnumerable<ProductRelease> ReadReleases(JsonElement root, FeedCacheEntry snapshot);

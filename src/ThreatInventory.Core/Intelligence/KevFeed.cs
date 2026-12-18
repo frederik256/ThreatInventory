@@ -10,11 +10,12 @@ public sealed class KevFeed(FeedHttpClient http, IOptions<ThreatInventoryOptions
     public const string FeedName = "cisa-kev";
     public string Name => FeedName;
 
-    public async Task<IntelligenceFeedResult> QueryAsync(IReadOnlyList<InstalledApp> apps, FeedCacheEntry? cache,
-        CancellationToken cancellationToken = default)
+    public Task<IntelligenceFeedResult> QueryAsync(IReadOnlyList<InstalledApp> apps, FeedCacheEntry? cache,
+        CancellationToken cancellationToken = default) =>
+        apps.Count == 0 ? Task.FromResult<IntelligenceFeedResult>(new([], cache)) : RefreshAsync(cache, cancellationToken);
+
+    internal async Task<IntelligenceFeedResult> RefreshAsync(FeedCacheEntry? cache, CancellationToken cancellationToken)
     {
-        if (apps.Count == 0)
-            return new([], cache);
         var snapshot = await http.GetAsync(Name, options.Value.Intelligence.KevUrl, cache, cancellationToken)
             .ConfigureAwait(false);
         using var document = FeedHttpClient.Parse(snapshot);

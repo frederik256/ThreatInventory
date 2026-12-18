@@ -28,10 +28,8 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         var configuredFeeds = feeds.ToArray();
         run?.StartPhase(1, configuredFeeds.Length);
         var winget = catalog?.RefreshAsync(cache.GetValueOrDefault(ProductCatalog.FeedName), cancellationToken);
-        var eol = configuredFeeds.OfType<EndOfLifeFeed>().SingleOrDefault();
-        (FeedCacheEntry? Snapshot, ProductCatalog.Product[] Products)? eolSnapshot =
-            eol is null ? null : await RefreshEndOfLifeAsync(eol).ConfigureAwait(false);
-        var products = eolSnapshot?.Products ?? [];
+        var bulkFeeds = await Task.WhenAll(configuredFeeds.Select(RefreshBulkAsync)).ConfigureAwait(false);
+        var products = bulkFeeds.SelectMany(bulk => bulk.Products);
         ProductCatalog.WingetPackage[] packages = [];
         if (winget is not null)
         {
@@ -63,7 +61,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             batch.Add(first with { Id = id });
         }
 
-        foreach (var feed in configuredFeeds)
+        foreach (var (feed, refreshed, _) in bulkFeeds)
         {
             var suppliesReleases = feed is IVendorReleaseFeed or EndOfLifeFeed;
             if (suppliesReleases)
@@ -73,9 +71,21 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                 IntelligenceFeedResult result;
                 if (feed is EndOfLifeFeed lifecycle)
                 {
-                    if (eolSnapshot?.Snapshot is not { } refreshed)
+                    if (refreshed?.Cache is not { } lifecycleSnapshot)
                         continue;
-                    result = lifecycle.QueryResolved(batch, refreshed);
+                    result = lifecycle.QueryResolved(batch, lifecycleSnapshot);
+                }
+                else if (feed is VendorReleaseFeed vendor)
+                {
+                    if (refreshed is null)
+                        continue;
+                    result = vendor.QueryResolved(batch, refreshed);
+                }
+                else if (feed is KevFeed)
+                {
+                    if (refreshed is null)
+                        continue;
+                    result = refreshed;
                 }
                 else
                     result = await feed.QueryAsync(batch, cache.GetValueOrDefault(feed.Name), cancellationToken)
@@ -135,21 +145,44 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             completed, incompleteApps, releaseFeeds == completedReleaseFeeds, releaseFeeds > 0), cancellationToken).ConfigureAwait(false);
         run?.CompletePhase(2);
 
-        async Task<(FeedCacheEntry? Snapshot, ProductCatalog.Product[] Products)> RefreshEndOfLifeAsync(EndOfLifeFeed feed)
+        async Task<(IIntelligenceFeed Feed, IntelligenceFeedResult? Refreshed, IEnumerable<ProductCatalog.Product> Products)>
+            RefreshBulkAsync(IIntelligenceFeed feed)
         {
             var previousSnapshot = cache.GetValueOrDefault(feed.Name);
             try
             {
-                var snapshot = await feed.RefreshAsync(previousSnapshot, cancellationToken).ConfigureAwait(false);
-                return (snapshot, EndOfLifeFeed.CatalogProducts(snapshot));
+                if (feed is EndOfLifeFeed lifecycle)
+                {
+                    var snapshot = await lifecycle.RefreshAsync(previousSnapshot, cancellationToken).ConfigureAwait(false);
+                    return (feed, new([], snapshot), EndOfLifeFeed.CatalogProducts(snapshot));
+                }
+                if (feed is VendorReleaseFeed vendor)
+                {
+                    var result = await vendor.RefreshAsync(previousSnapshot, cancellationToken).ConfigureAwait(false);
+                    return (feed, result, VendorProducts(result.Releases));
+                }
+                if (feed is KevFeed kevFeed)
+                    return (feed, await kevFeed.RefreshAsync(previousSnapshot, cancellationToken).ConfigureAwait(false), []);
+                return (feed, null, []);
             }
             catch (Exception exception) when (RefreshFailed(exception, cancellationToken))
             {
                 logger.LogWarning("Intelligence feed {Feed} could not be refreshed.", feed.Name);
-                try { return (null, feed.CachedProducts(previousSnapshot).ToArray()); }
-                catch (Exception fallback) when (RefreshFailed(fallback, cancellationToken)) { return (null, []); }
+                try
+                {
+                    return (feed, null, feed switch
+                    {
+                        EndOfLifeFeed lifecycle => lifecycle.CachedProducts(previousSnapshot),
+                        VendorReleaseFeed vendor => VendorProducts(vendor.CachedReleases(previousSnapshot)),
+                        _ => []
+                    });
+                }
+                catch (Exception fallback) when (RefreshFailed(fallback, cancellationToken)) { return (feed, null, []); }
             }
         }
+
+        static IEnumerable<ProductCatalog.Product> VendorProducts(IReadOnlyList<ProductRelease> releases) =>
+            releases.Select(release => new ProductCatalog.Product(release.Product, []));
     }
 
     private static bool RefreshFailed(Exception exception, CancellationToken cancellationToken) =>
