@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -60,7 +61,8 @@ public sealed class IntelligenceScheduler(IntelligenceEngine engine, IOptions<Th
                             await alerts.ProcessAsync(stoppingToken).ConfigureAwait(false);
                         }
                         catch (Exception exception) when (exception is IOException or InvalidOperationException
-                                                           or UnauthorizedAccessException or InvalidDataException)
+                                                           or UnauthorizedAccessException or InvalidDataException
+                                                           or CryptographicException)
                         {
                             logger.LogWarning("Intelligence scan could not process email alerts.");
                         }

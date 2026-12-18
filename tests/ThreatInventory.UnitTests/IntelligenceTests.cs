@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
@@ -247,6 +248,34 @@ public sealed class IntelligenceTests
     }
 
     [Fact]
+    public async Task SchedulerKeepsSavedFindingsAndRunsAgainAfterAlertDecryptionFailure()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var store = new MemoryStore { State = new() { Apps = [new("a", "App", "1.0")] } };
+        var settings = Options.Create(new ThreatInventoryOptions
+        {
+            Smtp = new() { Host = "smtp.example" },
+            Schedule = new() { IntelInterval = TimeSpan.FromMilliseconds(20) }
+        });
+        var notifier = new FailingNotifier();
+        var clock = TimeProvider.System;
+        var alerts = new ActionEmailAlerts(store, notifier, settings, clock);
+        var feed = new TestFeed("test", (_, _) => Task.FromResult<IntelligenceFeedResult>(new(
+            [new("source", "a", FindingType.Vulnerability, FindingSeverity.High)], null)));
+        using var scheduler = new IntelligenceScheduler(Engine(store, feed), settings, clock,
+            NullLogger<IntelligenceScheduler>.Instance, alerts);
+
+        await scheduler.StartAsync(timeout.Token);
+        await notifier.Attempted.Task.WaitAsync(timeout.Token);
+        await store.Saved.WaitAsync(timeout.Token);
+        await store.Saved.WaitAsync(timeout.Token);
+        await scheduler.StopAsync(timeout.Token);
+
+        Assert.Single(store.State.Findings);
+        Assert.Empty(store.State.EmailAlerts);
+    }
+
+    [Fact]
     public async Task SchedulerRunsPeriodicallyWithoutATrigger()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -280,6 +309,17 @@ public sealed class IntelligenceTests
             var content = new ByteArrayContent([1, 2, 3, 4, 5]);
             content.Headers.ContentLength = 5;
             return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    private sealed class FailingNotifier : IEmailNotifier
+    {
+        public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task NotifyAsync(IReadOnlyList<EmailAlert> updates, CancellationToken cancellationToken = default)
+        {
+            Attempted.TrySetResult();
+            throw new CryptographicException();
         }
     }
 
