@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Alerts;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Secrets;
 using ThreatInventory.Core.State;
@@ -52,6 +53,10 @@ public static class ServiceCollectionExtensions
                 provider.GetRequiredService<ISecretsProtector>(),
                 provider.GetRequiredService<IFilePermissionEnforcer>());
         });
+
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<IEmailNotifier, MailKitEmailNotifier>();
+        services.TryAddSingleton<ActionEmailAlerts>();
 
         return services;
     }

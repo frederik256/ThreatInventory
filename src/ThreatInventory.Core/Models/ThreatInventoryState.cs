@@ -15,4 +15,7 @@ public sealed record ThreatInventoryState
     public IReadOnlyList<Finding> Findings { get; init; } = [];
     public IReadOnlyList<FindingSnooze> Snoozes { get; init; } = [];
     public IReadOnlyList<FeedCacheEntry> FeedCache { get; init; } = [];
+    public IReadOnlyList<EmailAlertReceipt> EmailAlerts { get; init; } = [];
 }
+
+public sealed record EmailAlertReceipt(string FindingId, FindingSeverity HighestSeverity, bool KnownExploited);

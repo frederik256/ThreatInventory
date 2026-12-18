@@ -29,6 +29,29 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void SmtpRequiresTlsAndRejectsHeaderInjection()
+    {
+        var options = new ThreatInventoryOptions
+        {
+            Smtp = new()
+            {
+                Host = "relay.example",
+                From = "alerts@example.net",
+                To = ["Administrator <admin@example.net>"]
+            }
+        };
+        var validator = new ThreatInventoryOptionsValidator();
+        Assert.True(validator.Validate(null, options).Succeeded);
+
+        options.Smtp.UseTls = false;
+        options.Smtp.To = ["admin@example.net\r\nBcc: intruder@example.net"];
+        var result = validator.Validate(null, options);
+        Assert.True(result.Failed);
+        Assert.Contains("Smtp.UseTls must be true when SMTP is configured.", result.Failures!);
+        Assert.Contains("SMTP requires a valid From mailbox and 1 to 25 valid To mailboxes.", result.Failures!);
+    }
+
+    [Fact]
     public void DefaultDataDirectoryIsFullyQualified()
     {
         var options = new ThreatInventoryOptions();
