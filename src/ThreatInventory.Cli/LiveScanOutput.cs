@@ -62,7 +62,7 @@ internal static class LiveScanOutput
         if (ids.Length == 0)
             throw new ControlActivityException("The scan was queued, but this service does not report progress. Use --no-wait to queue without tracking.");
 
-        var request = new ControlRequest("scan.progress") { ScanIds = ids };
+        var finished = new Dictionary<Guid, ScanProgressSnapshot>();
         var animate = !asJson && IsInteractive(console);
         var rejections = new[] { (Target: "discovery", Property: "discoveryRejectionReason"),
             (Target: "intel", Property: "intelRejectionReason") }
@@ -104,7 +104,7 @@ internal static class LiveScanOutput
 
         async Task UntilDoneAsync(Action? refresh = null)
         {
-            while (runs.Any(run => run.State is "queued" or "running"))
+            while (runs.Any(IsPending))
             {
                 await Task.Delay(PollInterval, token);
                 runs = await PollAsync();
@@ -114,12 +114,20 @@ internal static class LiveScanOutput
 
         async Task<ScanProgressSnapshot[]> PollAsync()
         {
-            var snapshots = ReadRuns(await DataAsync(client, request, token));
-            if (ids.Any(id => !snapshots.Any(snapshot => snapshot.Id == id)))
-                throw new ControlActivityException("A scan is no longer tracked. Check the service status.");
-            return snapshots;
+            var request = new ControlRequest("scan.progress") { ScanIds = ids.Where(id => !finished.ContainsKey(id)).ToArray() };
+            var snapshots = ReadRuns(await DataAsync(client, request, token)).ToDictionary(snapshot => snapshot.Id);
+            foreach (var id in request.ScanIds)
+            {
+                if (!snapshots.TryGetValue(id, out var snapshot))
+                    throw new ControlActivityException("A scan is no longer tracked. Check the service status.");
+                if (!IsPending(snapshot))
+                    finished.Add(id, snapshot);
+            }
+            return ids.Select(id => finished.TryGetValue(id, out var snapshot) ? snapshot : snapshots[id]).ToArray();
         }
     }
+
+    private static bool IsPending(ScanProgressSnapshot run) => run.State is "queued" or "running";
 
     private static Panel ScanPanel(ScanProgressSnapshot[] runs, Text[] rejections, int? frame = null)
     {

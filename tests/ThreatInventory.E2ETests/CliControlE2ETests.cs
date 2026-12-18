@@ -14,6 +14,76 @@ namespace ThreatInventory.E2ETests;
 public sealed class CliControlE2ETests
 {
     [Fact]
+    public async Task CliRetainsCompletedScanAfterServiceStopsReturningIt()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var directory = Directory.CreateTempSubdirectory("threatinv-progress-");
+        var path = Path.Combine(directory.FullName, "control.sock");
+        var discoveryId = Guid.NewGuid();
+        var intelId = Guid.NewGuid();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        try
+        {
+            using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            listener.Bind(new UnixDomainSocketEndPoint(path));
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            listener.Listen(1);
+            var info = StartInfo(Path.Combine(AppContext.BaseDirectory, "threatinv"));
+            foreach (var arg in new[] { "--socket", path, "scan", "--json" })
+                info.ArgumentList.Add(arg);
+            using var cli = Process.Start(info) ?? throw new InvalidOperationException("Could not start CLI.");
+            var stdout = cli.StandardOutput.ReadToEndAsync(token);
+            var stderr = cli.StandardError.ReadToEndAsync(token);
+            try
+            {
+                await RespondAsync(new { discoveryScanId = discoveryId, intelScanId = intelId });
+                var firstPoll = await RespondAsync(new[]
+                {
+                    Snapshot(discoveryId, "discovery", "completed"), Snapshot(intelId, "intel", "running")
+                });
+                Assert.Equal("scan.progress", firstPoll.GetProperty("command").GetString());
+                var secondPoll = await RespondAsync(new[] { Snapshot(intelId, "intel", "completed") });
+                await cli.WaitForExitAsync(token);
+                var output = await stdout;
+                Assert.True(cli.ExitCode == 0, output + await stderr);
+                Assert.Equal(intelId, Assert.Single(secondPoll.GetProperty("scanIds").EnumerateArray()).GetGuid());
+                var scans = JsonSerializer.Deserialize<JsonElement>(output).GetProperty("scans");
+                Assert.Equal(new[] { discoveryId, intelId }, scans.EnumerateArray().Select(scan => scan.GetProperty("id").GetGuid()));
+                Assert.All(scans.EnumerateArray(), scan => Assert.Equal("completed", scan.GetProperty("state").GetString()));
+            }
+            finally
+            {
+                if (!cli.HasExited)
+                    cli.Kill(entireProcessTree: true);
+            }
+
+            async Task<JsonElement> RespondAsync(object data)
+            {
+                using var socket = await listener.AcceptAsync(token);
+                using var stream = new NetworkStream(socket);
+                var header = new byte[sizeof(int)];
+                await stream.ReadExactlyAsync(header, token);
+                var size = BinaryPrimitives.ReadInt32BigEndian(header);
+                Assert.InRange(size, 1, 4096);
+                var request = new byte[size];
+                await stream.ReadExactlyAsync(request, token);
+                var response = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, data });
+                BinaryPrimitives.WriteInt32BigEndian(header, response.Length);
+                await stream.WriteAsync(header, token);
+                await stream.WriteAsync(response, token);
+                return JsonSerializer.Deserialize<JsonElement>(request);
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+
+        static object Snapshot(Guid id, string target, string state) =>
+            new { id, target, state, elapsedSeconds = 0, phases = Array.Empty<object>() };
+    }
+
+    [Fact]
     public async Task WorkerKeepsScanningWhenControlSocketCannotStart()
     {
         if (!OperatingSystem.IsLinux())
