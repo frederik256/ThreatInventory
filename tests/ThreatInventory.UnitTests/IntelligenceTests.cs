@@ -1,0 +1,199 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Intelligence;
+using ThreatInventory.Core.Models;
+using Xunit;
+
+namespace ThreatInventory.UnitTests;
+
+public sealed class IntelligenceTests
+{
+    [Fact]
+    public async Task RejectsFeedWithOversizedContentLength()
+    {
+        var settings = Options.Create(new ThreatInventoryOptions { Intelligence = new() { MaxResponseBytes = 4 } });
+        using var http = new FeedHttpClient(new HttpClient(new OversizedResponseHandler()), settings, TimeProvider.System);
+        var feed = new MozillaReleaseFeed(http, settings);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => feed.QueryAsync([new("a", "Firefox", "130.0")], null));
+    }
+
+    [Theory]
+    [InlineData(" Mozilla Firefox ", "firefox")]
+    [InlineData("Google Chrome", "chrome")]
+    [InlineData("Node.js", "nodejs")]
+    [InlineData("Microsoft .NET", "dotnet")]
+    public void CanonicalizesProductAliases(string name, string expected) =>
+        Assert.Equal(expected, ProductIdentity.CanonicalName(name));
+
+    [Theory]
+    [InlineData(0, "mozilla", "131.0")]
+    [InlineData(-1, "mozilla", "131.0")]
+    [InlineData(1, "endoflife.date", "132.0")]
+    public async Task DeduplicatesVersionsAndUsesVendorUnlessOpenDataIsNewer(int openOffset,
+        string expectedFeed, string expectedVersion)
+    {
+        var store = new MemoryStore
+        {
+            State = new() { Apps = [new("a", "Mozilla Firefox (x64 en-US)", "130.0"), new("b", "Firefox", "v130.0")] }
+        };
+        var date = DateTimeOffset.UnixEpoch;
+        ProductRelease Release(string source, string version, bool vendor, int offset) =>
+            new("firefox", version, new(source, date.AddDays(5)) { PublishedAtUtc = date.AddDays(offset) }, vendor, null);
+
+        var vendor = new VendorFeed(MozillaReleaseFeed.FeedName, (apps, _) =>
+        {
+            Assert.Single(apps);
+            return Task.FromResult<IntelligenceFeedResult>(new([], null)
+            {
+                Releases = [Release(MozillaReleaseFeed.FeedName, "131.0", true, 0)]
+            });
+        });
+        var open = new TestFeed(EndOfLifeFeed.FeedName, (apps, _) =>
+        {
+            Assert.Single(apps);
+            return Task.FromResult<IntelligenceFeedResult>(new([], null)
+            {
+                Releases = [Release(EndOfLifeFeed.FeedName, "132.0", false, openOffset)]
+            });
+        });
+
+        await Engine(store, vendor, open).RunAsync();
+
+        Assert.Equal(new[] { "a", "b" }, store.State.Findings.Select(finding => finding.AppId));
+        Assert.All(store.State.Findings, finding =>
+        {
+            Assert.Equal(expectedVersion, finding.RecommendedVersion);
+            Assert.Equal(expectedFeed, finding.Freshness?.FeedName);
+        });
+    }
+
+    [Fact]
+    public async Task PreservesSnoozeAndFailedFeedFindingsUntilACompleteScanClearsThem()
+    {
+        const string id = "intel:Vulnerability:CVE-2025-1234:a";
+        var now = DateTimeOffset.UtcNow;
+        var initial = new Finding(id, "a", FindingType.Vulnerability, FindingSeverity.Low)
+        {
+            Freshness = new(OsvFeed.FeedName, now), VulnerabilityId = "CVE-2025-1234"
+        };
+        var store = new MemoryStore
+        {
+            State = new() { Apps = [new("a", "App", "1.0")], Findings = [initial], Snoozes = [new(id, now.AddDays(1), "waiting")] }
+        };
+        var failed = new TestFeed(OsvFeed.FeedName, (_, _) => throw new HttpRequestException());
+        var kev = new TestFeed(KevFeed.FeedName, (_, _) => Task.FromResult<IntelligenceFeedResult>(new([], null)
+        {
+            KnownExploitedCves = new HashSet<string> { "CVE-2025-1234" }
+        }));
+        await Engine(store, failed, kev).RunAsync();
+
+        var finding = Assert.Single(store.State.Findings);
+        Assert.Equal(FindingStatus.Snoozed, finding.Status);
+        Assert.True(finding.KnownExploited);
+        Assert.Equal(FindingSeverity.High, finding.Severity);
+
+        var successful = new TestFeed(OsvFeed.FeedName, (_, _) => Task.FromResult<IntelligenceFeedResult>(new([], null)));
+        await Engine(store, successful, kev).RunAsync();
+
+        Assert.Equal(FindingStatus.Resolved, Assert.Single(store.State.Findings).Status);
+        Assert.Empty(store.State.Snoozes);
+    }
+
+    [Fact]
+    public async Task SchedulerCoalescesRunningAndPendingWorkAndEnforcesTriggerCooldown()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var scanStarted = new SemaphoreSlim(0);
+        var allowScan = new SemaphoreSlim(0);
+        var store = new MemoryStore { State = new() { Apps = [new("a", "App", "1.0")] } };
+        var feed = new TestFeed("blocking", async (_, token) =>
+        {
+            scanStarted.Release();
+            await allowScan.WaitAsync(token);
+            return new([], null);
+        });
+        var clock = new TestClock();
+        using var scheduler = new IntelligenceScheduler(Engine(store, feed), Options.Create(new ThreatInventoryOptions()),
+            clock, NullLogger<IntelligenceScheduler>.Instance);
+
+        Assert.True(scheduler.TryTrigger());
+        Assert.False(scheduler.TryTrigger());
+        await scheduler.StartAsync(timeout.Token);
+        await scanStarted.WaitAsync(timeout.Token);
+        clock.Timestamp = TimeSpan.FromHours(1).Ticks;
+        Assert.False(scheduler.TryTrigger());
+        allowScan.Release();
+        await store.Saved.WaitAsync(timeout.Token);
+        Assert.True(SpinWait.SpinUntil(scheduler.TryTrigger, TimeSpan.FromSeconds(5)));
+        await scanStarted.WaitAsync(timeout.Token);
+        allowScan.Release();
+        await store.Saved.WaitAsync(timeout.Token);
+        Assert.False(scheduler.TryTrigger());
+        await scheduler.StopAsync(timeout.Token);
+        Assert.False(scheduler.TryTrigger());
+    }
+
+    [Fact]
+    public async Task SchedulerRunsPeriodicallyWithoutATrigger()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var settings = new ThreatInventoryOptions();
+        Assert.Equal(TimeSpan.FromHours(2), settings.Schedule.IntelInterval);
+        settings.Schedule.IntelInterval = TimeSpan.FromMilliseconds(20);
+        var store = new MemoryStore { State = new() { Apps = [new("a", "Example", "1.0")] } };
+        using var scheduler = new IntelligenceScheduler(Engine(store), Options.Create(settings), TimeProvider.System,
+            NullLogger<IntelligenceScheduler>.Instance);
+
+        await scheduler.StartAsync(timeout.Token);
+        await store.Saved.WaitAsync(timeout.Token);
+        await store.Saved.WaitAsync(timeout.Token);
+        await scheduler.StopAsync(timeout.Token);
+    }
+
+    private static IntelligenceEngine Engine(MemoryStore store, params IIntelligenceFeed[] feeds) =>
+        new(store, feeds, TimeProvider.System, NullLogger<IntelligenceEngine>.Instance);
+
+    private sealed class TestClock : TimeProvider
+    {
+        public long Timestamp { get; set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Timestamp;
+    }
+
+    private sealed class OversizedResponseHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var content = new ByteArrayContent([1, 2, 3, 4, 5]);
+            content.Headers.ContentLength = 5;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    private class TestFeed(string name, Func<IReadOnlyList<InstalledApp>, CancellationToken, Task<IntelligenceFeedResult>> query)
+        : IIntelligenceFeed
+    {
+        public string Name => name;
+        public Task<IntelligenceFeedResult> QueryAsync(IReadOnlyList<InstalledApp> apps, FeedCacheEntry? cache,
+            CancellationToken cancellationToken = default) => query(apps, cancellationToken);
+    }
+
+    private sealed class VendorFeed(string name, Func<IReadOnlyList<InstalledApp>, CancellationToken,
+        Task<IntelligenceFeedResult>> query) : TestFeed(name, query), IVendorReleaseFeed;
+
+    private sealed class MemoryStore : IStateStore
+    {
+        public ThreatInventoryState State { get; set; } = new();
+        public SemaphoreSlim Saved { get; } = new(0);
+        public Task<ThreatInventoryState> LoadAsync(CancellationToken cancellationToken = default) => Task.FromResult(State);
+        public Task SaveAsync(ThreatInventoryState state, CancellationToken cancellationToken = default)
+        {
+            State = state;
+            Saved.Release();
+            return Task.CompletedTask;
+        }
+    }
+}

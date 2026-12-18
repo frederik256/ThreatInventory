@@ -12,6 +12,7 @@ public sealed class ThreatInventoryOptions
     public string? ServiceAccount { get; set; }
     public DiscoveryOptions Discovery { get; set; } = new();
     public ScheduleOptions Schedule { get; set; } = new();
+    public IntelligenceOptions Intelligence { get; set; } = new();
     public SmtpOptions Smtp { get; set; } = new();
     public McpOptions Mcp { get; set; } = new();
     public ControlPipeOptions ControlPipe { get; set; } = new();

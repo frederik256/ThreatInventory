@@ -37,6 +37,8 @@ public sealed record Finding(string Id, string AppId, FindingType Type, FindingS
     public Uri? AdvisoryUrl { get; init; }
     public FeedFreshness? Freshness { get; init; }
     public DateTimeOffset? ResolvedAtUtc { get; init; }
+    public string? VulnerabilityId { get; init; }
+    public bool KnownExploited { get; init; }
 }
 
 public sealed record FindingSnooze(string FindingId, DateTimeOffset UntilUtc, string Reason);
@@ -45,4 +47,6 @@ public sealed record FeedCacheEntry(string FeedName, DateTimeOffset RetrievedAtU
 {
     public string? ETag { get; init; }
     public DateTimeOffset? LastModifiedUtc { get; init; }
+    public string? SourceUrl { get; init; }
+    public byte[]? Payload { get; init; }
 }

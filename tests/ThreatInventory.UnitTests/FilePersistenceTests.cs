@@ -69,6 +69,27 @@ public sealed class FilePersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task IntelligenceSnapshotPayloadAndValidatorsRoundTrip()
+    {
+        var store = new JsonStateStore(StatePath, _permissions);
+        var snapshot = new FeedCacheEntry("vendor", DateTimeOffset.UnixEpoch)
+        {
+            SourceUrl = "https://example.com/releases",
+            ETag = "\"snapshot\"",
+            LastModifiedUtc = DateTimeOffset.UnixEpoch,
+            Payload = "{}"u8.ToArray()
+        };
+
+        await store.SaveAsync(new() { FeedCache = [snapshot] });
+        var loaded = Assert.Single((await store.LoadAsync()).FeedCache);
+
+        Assert.Equal(snapshot.SourceUrl, loaded.SourceUrl);
+        Assert.Equal(snapshot.ETag, loaded.ETag);
+        Assert.Equal(snapshot.LastModifiedUtc, loaded.LastModifiedUtc);
+        Assert.Equal(snapshot.Payload, loaded.Payload);
+    }
+
+    [Fact]
     public async Task FailedReplacementPreservesStateAndCleansTemporaryFile()
     {
         var store = new JsonStateStore(StatePath, _permissions);

@@ -38,6 +38,26 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
         if (options.Schedule.IntelInterval <= TimeSpan.Zero ||
             options.Schedule.FullDiscoveryInterval <= TimeSpan.Zero || options.Schedule.TriggerCooldown <= TimeSpan.Zero)
             errors.Add("Schedule intervals and trigger cooldown must be positive.");
+        if (options.Schedule.IntelInterval > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
+            errors.Add("Schedule.IntelInterval exceeds the maximum timer duration.");
+        var intelligence = options.Intelligence;
+        if (intelligence.RequestTimeout <= TimeSpan.Zero || intelligence.RequestTimeout > TimeSpan.FromMinutes(2) ||
+            intelligence.MaxResponseBytes is <= 0 or > 64 * 1024 * 1024 ||
+            intelligence.EndOfLifeWarningDays is < 0 or > 3650)
+            errors.Add("Intelligence timeout, byte cap and EOL warning window must be within their supported limits.");
+        if (new[] { intelligence.MozillaUrl, intelligence.ChromeUrl, intelligence.EndOfLifeUrl,
+                intelligence.OsvBaseUrl, intelligence.KevUrl }.Any(url =>
+                !Uri.TryCreate(url, UriKind.Absolute, out var endpoint) ||
+                (endpoint.Scheme != Uri.UriSchemeHttps && !(endpoint.IsLoopback && endpoint.Scheme == Uri.UriSchemeHttp)) ||
+                !string.IsNullOrEmpty(endpoint.UserInfo) || !string.IsNullOrEmpty(endpoint.Fragment)))
+            errors.Add("Intelligence endpoints must use HTTPS or loopback HTTP.");
+        if (Uri.TryCreate(intelligence.OsvBaseUrl, UriKind.Absolute, out var osvEndpoint) &&
+            !string.IsNullOrEmpty(osvEndpoint.Query))
+            errors.Add("Intelligence.OsvBaseUrl must not contain a query string.");
+        if (intelligence.OsvPackages.Any(package =>
+                string.IsNullOrWhiteSpace(package.Value.Ecosystem) || package.Value.Ecosystem.Length > 128 ||
+                string.IsNullOrWhiteSpace(package.Value.Name) || package.Value.Name.Length > 256))
+            errors.Add("Intelligence.OsvPackages entries must provide a bounded ecosystem and package name.");
         if (!string.Equals(options.Mcp.ListenAddress, "localhost", StringComparison.OrdinalIgnoreCase) &&
             !(IPAddress.TryParse(options.Mcp.ListenAddress, out var address) && IPAddress.IsLoopback(address)))
             errors.Add("Mcp.ListenAddress must be localhost or a loopback IP address.");

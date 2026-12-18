@@ -1,0 +1,155 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Models;
+
+namespace ThreatInventory.Core.Intelligence;
+
+public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntelligenceFeed> feeds, TimeProvider clock,
+    ILogger<IntelligenceEngine> logger)
+{
+    public async Task RunAsync(CancellationToken cancellationToken = default)
+    {
+        var original = await store.LoadAsync(cancellationToken).ConfigureAwait(false);
+        if (original.Apps.Count == 0)
+            return;
+
+        var groups = original.Apps.Where(app => ProductIdentity.Key(app).Length != 0)
+            .GroupBy(app => (ProductIdentity.Key(app), ProductIdentity.VersionKey(app.InstalledVersion)))
+            .ToDictionary(group => group.First().Id, group => group.ToArray(), StringComparer.Ordinal);
+        var batch = groups.Values.Select(group => group[0]).ToArray();
+        var cache = original.FeedCache.ToDictionary(item => item.FeedName, StringComparer.Ordinal);
+        var results = new List<IntelligenceFeedResult>();
+        var completed = new HashSet<string>(StringComparer.Ordinal);
+        var releaseFeeds = 0;
+        var completedReleaseFeeds = 0;
+        foreach (var feed in feeds)
+        {
+            var suppliesReleases = feed is IVendorReleaseFeed or EndOfLifeFeed;
+            if (suppliesReleases)
+                releaseFeeds++;
+            try
+            {
+                var result = await feed.QueryAsync(batch, cache.GetValueOrDefault(feed.Name), cancellationToken)
+                    .ConfigureAwait(false);
+                results.Add(result);
+                if (result.Cache is { } snapshot)
+                    cache[feed.Name] = snapshot;
+                if (result.IsComplete)
+                {
+                    completed.Add(feed.Name);
+                    if (suppliesReleases)
+                        completedReleaseFeeds++;
+                }
+            }
+            catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException or JsonException ||
+                                               exception is OperationCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning("Intelligence feed {Feed} could not be refreshed.", feed.Name);
+            }
+        }
+
+        var now = clock.GetUtcNow();
+        var current = await store.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var matches = results.SelectMany(result => result.Findings).Where(finding => groups.ContainsKey(finding.AppId))
+            .SelectMany(finding => groups[finding.AppId].Select(app => finding with
+            {
+                AppId = app.Id,
+                Id = FeedData.FindingKey(app.Id, finding.Type, finding.VulnerabilityId)
+            }));
+        var releases = results.SelectMany(result => result.Releases).GroupBy(release => release.Product)
+            .ToDictionary(group => group.Key, group => group.Aggregate(PreferRelease), StringComparer.Ordinal);
+        var previous = original.Apps.ToDictionary(app => app.Id, StringComparer.Ordinal);
+        var evaluated = current.Apps.Where(app => previous.TryGetValue(app.Id, out var scanned) &&
+                ProductIdentity.Key(app) == ProductIdentity.Key(scanned) &&
+                ProductIdentity.VersionKey(app.InstalledVersion) == ProductIdentity.VersionKey(scanned.InstalledVersion))
+            .ToDictionary(app => app.Id, StringComparer.Ordinal);
+        var kev = new HashSet<string>(results.SelectMany(result => result.KnownExploitedCves),
+            StringComparer.OrdinalIgnoreCase);
+        var existing = current.Findings.ToDictionary(finding => finding.Id, StringComparer.Ordinal);
+        var findings = matches.Concat(evaluated.Values.Select(app => Outdated(app, releases)).OfType<Finding>())
+            .Where(finding => evaluated.ContainsKey(finding.AppId))
+            .GroupBy(finding => finding.Id, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Aggregate(PreferFinding), StringComparer.Ordinal);
+        var snoozed = current.Snoozes.Where(snooze => snooze.UntilUtc > now)
+            .Select(snooze => snooze.FindingId).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var prior in existing.Values)
+        {
+            if (!findings.TryGetValue(prior.Id, out var replacement))
+            {
+                var canResolve = prior.Id.StartsWith("intel:", StringComparison.Ordinal)
+                    && evaluated.ContainsKey(prior.AppId) && prior.Freshness is { } freshness
+                    && (prior.Type == FindingType.Outdated
+                        ? releaseFeeds > 0 && releaseFeeds == completedReleaseFeeds
+                        : completed.Contains(freshness.FeedName));
+                findings.Add(prior.Id, canResolve && prior.Status != FindingStatus.Resolved
+                    ? prior with { Status = FindingStatus.Resolved, ResolvedAtUtc = now }
+                    : prior);
+            }
+            else if (prior.Type == FindingType.Outdated && releaseFeeds != completedReleaseFeeds &&
+                     prior.Status != FindingStatus.Resolved && prior.Freshness?.PublishedAtUtc is { } previousDate &&
+                     replacement.Freshness?.PublishedAtUtc is { } newDate && previousDate > newDate)
+            {
+                findings[prior.Id] = prior;
+            }
+        }
+
+        foreach (var (id, finding) in findings.ToArray())
+        {
+            if (finding.Status == FindingStatus.Resolved || !id.StartsWith("intel:", StringComparison.Ordinal))
+                continue;
+            var isKev = finding.VulnerabilityId is { } reference && (kev.Contains(reference) ||
+                (!completed.Contains(KevFeed.FeedName) &&
+                 (finding.KnownExploited || existing.GetValueOrDefault(id)?.KnownExploited == true)));
+            findings[id] = finding with
+            {
+                Status = snoozed.Contains(id) ? FindingStatus.Snoozed : FindingStatus.Active,
+                KnownExploited = isKev,
+                Severity = isKev && finding.Severity < FindingSeverity.High ? FindingSeverity.High : finding.Severity
+            };
+        }
+
+        foreach (var snapshot in current.FeedCache)
+            if (!cache.TryGetValue(snapshot.FeedName, out var staged) || staged.RetrievedAtUtc < snapshot.RetrievedAtUtc)
+                cache[snapshot.FeedName] = snapshot;
+
+        await store.SaveAsync(current with
+        {
+            Findings = findings.Values.ToArray(),
+            Snoozes = current.Snoozes.Where(snooze => snoozed.Contains(snooze.FindingId) &&
+                (!findings.TryGetValue(snooze.FindingId, out var finding) || finding.Status != FindingStatus.Resolved)).ToArray(),
+            FeedCache = cache.Values.ToArray(),
+            LastIntelScanUtc = now
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static Finding? Outdated(InstalledApp app, IReadOnlyDictionary<string, ProductRelease> releases)
+    {
+        if (!releases.TryGetValue(ProductIdentity.Key(app), out var release) ||
+            !(ProductIdentity.CompareVersions(app.InstalledVersion, release.Version) < 0))
+            return null;
+        return new(FeedData.FindingKey(app.Id, FindingType.Outdated), app.Id, FindingType.Outdated, FindingSeverity.Low)
+        {
+            RecommendedVersion = release.Version,
+            AdvisoryUrl = release.AdvisoryUrl,
+            Freshness = release.Freshness
+        };
+    }
+
+    private static ProductRelease PreferRelease(ProductRelease first, ProductRelease second)
+    {
+        if (first.Freshness.PublishedAtUtc is { } firstDate && second.Freshness.PublishedAtUtc is { } secondDate &&
+            firstDate != secondDate)
+            return firstDate > secondDate ? first : second;
+        if (first.IsVendor != second.IsVendor)
+            return first.IsVendor ? first : second;
+        return Freshness(first.Freshness) >= Freshness(second.Freshness) ? first : second;
+    }
+
+    private static Finding PreferFinding(Finding first, Finding second) =>
+        Freshness(first.Freshness) >= Freshness(second.Freshness) ? first : second;
+
+    private static DateTimeOffset Freshness(FeedFreshness? freshness) =>
+        freshness?.PublishedAtUtc ?? freshness?.RetrievedAtUtc ?? DateTimeOffset.MinValue;
+}

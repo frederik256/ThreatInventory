@@ -1,0 +1,156 @@
+using System.Net.Http.Json;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Containers;
+using Microsoft.Extensions.Options;
+using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Intelligence;
+using ThreatInventory.Core.Models;
+using Xunit;
+
+namespace ThreatInventory.IntegrationTests;
+
+public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.WireMock>
+{
+    private const string Modified = "Wed, 01 Jan 2025 00:00:00 GMT";
+    private const string Tag = "\"snapshot\"";
+    private readonly WireMock _wireMock;
+
+    public IntelligenceHttpTests(WireMock wireMock) => _wireMock = wireMock;
+
+    [Theory]
+    [InlineData("mozilla", """{"LATEST_FIREFOX_VERSION":"131.0","LAST_RELEASE_DATE":"2024-10-02"}""")]
+    [InlineData("chrome", """{"releases":[{"version":"130.0.1","serving":{"startTime":"2024-10-02"}}]}""")]
+    [InlineData("eol", """
+        {"result":[{"name":"firefox","releases":[{"name":"131","isEol":false,"latest":{"name":"131.0"}},
+        {"name":"130","isEol":true,"eolFrom":"2024-10-01","latest":{"name":"130.0"}}]}]}
+        """)]
+    [InlineData("kev", """{"vulnerabilities":[{"cveID":"CVE-2025-1234"}]}""")]
+    public async Task BulkFeedsReuseValidatedSnapshotsAndRejectOversizedResponses(string adapter, string json)
+    {
+        var path = "/" + adapter;
+        await _wireMock.StubAsync("GET", path, json, headers: new() { ["ETag"] = Tag, ["Last-Modified"] = Modified });
+        await _wireMock.StubAsync("GET", path, "", status: 304, priority: 1,
+            requestHeaders: new() { ["If-None-Match"] = new { equalTo = Tag }, ["If-Modified-Since"] = new { equalTo = Modified } });
+        await _wireMock.StubAsync("GET", path + "-large", new string('a', 2048),
+            headers: new() { ["Transfer-Encoding"] = "chunked" });
+
+        var options = Settings(path);
+        using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
+        var feed = Feed(adapter, http, options);
+        var apps = new InstalledApp[] { new("firefox", "Mozilla Firefox", "130.0"), new("chrome", "Google Chrome", "129.0") };
+        var initial = await feed.QueryAsync(apps, null);
+        var cache = Assert.IsType<FeedCacheEntry>(initial.Cache);
+        var conditional = await feed.QueryAsync(apps, cache);
+        Assert.Same(cache, conditional.Cache);
+        Assert.Equal(initial.Findings.Select(finding => finding.Id), conditional.Findings.Select(finding => finding.Id));
+        Assert.Equal(initial.Releases.Select(release => release.Version), conditional.Releases.Select(release => release.Version));
+        switch (adapter)
+        {
+            case "mozilla": Assert.Equal("131.0", Assert.Single(initial.Releases).Version); break;
+            case "chrome": Assert.Equal("130.0.1", Assert.Single(initial.Releases).Version); break;
+            case "eol": Assert.Equal(FindingType.EndOfLife, Assert.Single(initial.Findings).Type); break;
+            case "kev": Assert.Contains("CVE-2025-1234", initial.KnownExploitedCves); break;
+        }
+
+        var limited = Settings(path + "-large");
+        using var limitedHttp = new FeedHttpClient(new HttpClient(), limited, TimeProvider.System);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Feed(adapter, limitedHttp, limited).QueryAsync(apps, null));
+    }
+
+    [Fact]
+    public async Task OsvBatchesDistinctCoordinatesAndResolvesCveSeverityAndAffectedRangeFix()
+    {
+        await _wireMock.StubAsync("POST", "/osv/querybatch", """{"results":[{"vulns":[{"id":"GHSA-test"}]},{}]}""");
+        await _wireMock.StubAsync("GET", "/osv/vulns/GHSA-test", """
+            {"id":"GHSA-test","aliases":["CVE-2025-1234"],"modified":"2025-01-02",
+             "database_specific":{"severity":"HIGH"},"affected":[{"package":{"ecosystem":"npm","name":"example"},
+             "ranges":[{"type":"SEMVER","events":[{"introduced":"1.0"},{"fixed":"1.1"},{"introduced":"3.0"},{"fixed":"3.2"}]}]}]}
+            """);
+        await _wireMock.StubAsync("POST", "/large-osv/querybatch", new string('a', 2048),
+            headers: new() { ["Transfer-Encoding"] = "chunked" });
+        var options = Settings("/unused");
+        options.Value.Intelligence.OsvBaseUrl = _wireMock.Url("/osv/");
+        options.Value.Intelligence.OsvPackages["example"] = new() { Ecosystem = "npm", Name = "example" };
+        using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
+        var feed = new OsvFeed(http, options, TimeProvider.System);
+        InstalledApp[] apps =
+            [new("a", "Example", "1.0"), new("b", "Example", "1.0"), new("c", "Example", "2.0"),
+             new("local", "Example", "/private/path")];
+
+        var result = await feed.QueryAsync(apps, null);
+        Assert.True(result.IsComplete);
+        Assert.Equal(new[] { "a", "b" }, result.Findings.Select(finding => finding.AppId));
+        Assert.All(result.Findings, finding =>
+        {
+            Assert.Equal("CVE-2025-1234", finding.VulnerabilityId);
+            Assert.Equal("1.1", finding.RecommendedVersion);
+            Assert.Equal(FindingSeverity.High, finding.Severity);
+        });
+
+        options.Value.Intelligence.OsvBaseUrl = _wireMock.Url("/large-osv/");
+        await Assert.ThrowsAsync<InvalidDataException>(() => feed.QueryAsync(apps, null));
+    }
+
+    private IOptions<ThreatInventoryOptions> Settings(string path) => Options.Create(new ThreatInventoryOptions
+    {
+        Intelligence = new()
+        {
+            MozillaUrl = _wireMock.Url(path), ChromeUrl = _wireMock.Url(path), EndOfLifeUrl = _wireMock.Url(path),
+            KevUrl = _wireMock.Url(path), MaxResponseBytes = 1024
+        }
+    });
+
+    private static IIntelligenceFeed Feed(string name, FeedHttpClient http, IOptions<ThreatInventoryOptions> options) =>
+        name switch
+        {
+            "mozilla" => new MozillaReleaseFeed(http, options),
+            "chrome" => new ChromeReleaseFeed(http, options),
+            "eol" => new EndOfLifeFeed(http, options, TimeProvider.System),
+            "kev" => new KevFeed(http, options),
+            _ => throw new ArgumentException("Unknown adapter.", nameof(name))
+        };
+
+    public sealed class WireMock : IAsyncLifetime
+    {
+        private readonly string? _externalUrl = Environment.GetEnvironmentVariable("THREATINVENTORY_TEST_WIREMOCK_URL");
+        private readonly HttpClient _admin = new();
+        private IContainer? _container;
+
+        public string Url(string path) => _externalUrl is not null
+            ? new Uri(new Uri(_externalUrl), path).AbsoluteUri
+            : new UriBuilder("http", _container!.Hostname, _container.GetMappedPublicPort(8080), path).Uri.AbsoluteUri;
+
+        public async Task InitializeAsync()
+        {
+            if (_externalUrl is not null)
+                return;
+            _container = new ContainerBuilder("wiremock/wiremock:3.13.1")
+                .WithPortBinding(8080, assignRandomHostPort: true)
+                .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(request =>
+                    request.ForPort(8080).ForPath("/__admin/health")))
+                .Build();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            await _container.StartAsync(timeout.Token);
+        }
+
+        public async Task DisposeAsync()
+        {
+            _admin.Dispose();
+            if (_container is not null)
+                await _container.DisposeAsync();
+        }
+
+        public async Task StubAsync(string method, string url, string body, int status = 200, int priority = 5,
+            Dictionary<string, string>? headers = null, Dictionary<string, object>? requestHeaders = null)
+        {
+            using var response = await _admin.PostAsJsonAsync(Url("/__admin/mappings"), new
+            {
+                priority,
+                request = new { method, url, headers = requestHeaders ?? [] },
+                response = new { status, body, headers = headers ?? [] }
+            });
+            response.EnsureSuccessStatusCode();
+        }
+    }
+}
