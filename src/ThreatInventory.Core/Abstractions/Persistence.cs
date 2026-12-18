@@ -7,6 +7,8 @@ public interface IStateStore
 {
     Task<ThreatInventoryState> LoadAsync(CancellationToken cancellationToken = default);
     Task SaveAsync(ThreatInventoryState state, CancellationToken cancellationToken = default);
+    Task UpdateAsync(Func<ThreatInventoryState, ThreatInventoryState> update,
+        CancellationToken cancellationToken = default);
 }
 
 public interface ISecretsStore

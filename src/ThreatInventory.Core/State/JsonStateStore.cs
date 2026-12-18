@@ -15,11 +15,7 @@ public sealed class JsonStateStore(string path, IFilePermissionEnforcer permissi
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var bytes = await _file.ReadAsync(cancellationToken).ConfigureAwait(false);
-            if (bytes is null)
-                return new ThreatInventoryState();
-
-            return Deserialize(bytes);
+            return await ReadAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -29,20 +25,47 @@ public sealed class JsonStateStore(string path, IFilePermissionEnforcer permissi
 
     public async Task SaveAsync(ThreatInventoryState state, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(state);
-        if (state.SchemaVersion != ThreatInventoryState.CurrentSchemaVersion)
-            throw new InvalidDataException("Unsupported ThreatInventory state schema.");
-
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(state, AtomicPrivateFile.JsonOptions);
-            await _file.WriteAsync(bytes, cancellationToken, staged => Deserialize(staged)).ConfigureAwait(false);
+            await WriteAsync(state, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             _gate.Release();
         }
+    }
+
+    public async Task UpdateAsync(Func<ThreatInventoryState, ThreatInventoryState> update,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var state = await ReadAsync(cancellationToken).ConfigureAwait(false);
+            await WriteAsync(update(state), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<ThreatInventoryState> ReadAsync(CancellationToken cancellationToken)
+    {
+        var bytes = await _file.ReadAsync(cancellationToken).ConfigureAwait(false);
+        return bytes is null ? new ThreatInventoryState() : Deserialize(bytes);
+    }
+
+    private Task WriteAsync(ThreatInventoryState state, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.SchemaVersion != ThreatInventoryState.CurrentSchemaVersion)
+            throw new InvalidDataException("Unsupported ThreatInventory state schema.");
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(state, AtomicPrivateFile.JsonOptions);
+        return _file.WriteAsync(bytes, cancellationToken, staged => Deserialize(staged));
     }
 
     private static ThreatInventoryState Deserialize(byte[] bytes)

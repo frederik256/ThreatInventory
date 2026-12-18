@@ -24,8 +24,7 @@ with a service and CI scaffold; it does not yet perform inventory scans.
 The `ThreatInventory` configuration section supports `Discovery:ScanRoots`
 (recursive directories; defaults to the system drive on Windows or `/` on Linux),
 `Schedule:IntelInterval` (defaults to two hours), and settings for SMTP, loopback
-MCP, and local control. This scaffold validates configuration but does not yet
-scan, notify, or expose an endpoint.
+MCP, and local control. The worker does not yet scan or expose an endpoint.
 
 State and secrets default to `state.json` and `secrets.dat` under the service
 account's local application data directory, in the `ThreatInventory` subdirectory.
@@ -39,6 +38,27 @@ live file and retain the previous file as a restricted `.bak` backup.
 On Linux, an optional systemd `LoadCredential=secrets.json:…`
 supplies the same versioned secrets JSON as a read-only override. Rotate it
 at the credential source rather than through the store.
+
+## Action-only SMTP alerts
+
+Set `ThreatInventory:Smtp:Host`, `Port`, `From` and `To` to enable SMTP.
+TLS is mandatory: port 465 uses implicit TLS; other ports require STARTTLS.
+For authenticated relays, set `Username` in the SMTP settings and provision
+`SmtpPassword` through the secrets store, not through configuration.
+
+Alerts cover new or escalated vulnerabilities at or above
+`Smtp:MinimumVulnerabilitySeverity` (default `High`), known exploited
+vulnerabilities regardless of severity, expired software support, and overdue
+updates flagged for manual intervention. No all-clear or routine messages are
+sent. The message includes only the actionable products, versions and finding
+categories. Successful sends are recorded in `state.json` by finding ID, and
+each attempt is capped at 25 findings, with at least five minutes between
+attempts. A failed send is eligible on a later pass. A crash or state write
+failure between SMTP acceptance and recording the receipt can cause a resend.
+
+The intelligence scheduler should call `ActionEmailAlerts.ProcessAsync`
+after committing each evaluation. Update individual sections of local state
+through `IStateStore.UpdateAsync` to preserve receipts and concurrent changes.
 
 ## Build and test locally
 

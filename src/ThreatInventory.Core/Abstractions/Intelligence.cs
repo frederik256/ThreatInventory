@@ -14,5 +14,8 @@ public sealed record IntelligenceFeedResult(IReadOnlyList<Finding> Findings, Fee
 
 public interface IEmailNotifier
 {
-    Task NotifyAsync(IReadOnlyList<ActionableUpdateSummary> updates, CancellationToken cancellationToken = default);
+    Task NotifyAsync(IReadOnlyList<EmailAlert> updates, CancellationToken cancellationToken = default);
 }
+
+public sealed record EmailAlert(string ProductName, string InstalledVersion, string? RecommendedVersion,
+    FindingType Type, FindingSeverity Severity, bool IsKnownExploited);

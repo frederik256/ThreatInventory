@@ -1,3 +1,5 @@
+using ThreatInventory.Core.Models;
+
 namespace ThreatInventory.Core.Configuration;
 
 public sealed class ThreatInventoryOptions
@@ -66,6 +68,7 @@ public sealed class SmtpOptions
     public string? Host { get; set; }
     public int Port { get; set; } = 587;
     public bool UseTls { get; set; } = true;
+    public FindingSeverity MinimumVulnerabilitySeverity { get; set; } = FindingSeverity.High;
     public string? Username { get; set; }
     public string? From { get; set; }
     public List<string> To { get; set; } = [];
