@@ -18,9 +18,12 @@ public static class ServiceCollectionExtensions
             .Bind(section)
             .PostConfigure(options =>
             {
-                var configuredRoots = section.GetSection("Discovery:ScanRoots").Get<string[]>();
+                var scanRootsSection = section.GetSection("Discovery:ScanRoots");
+                var configuredRoots = scanRootsSection.Get<string[]>();
                 if (configuredRoots is not null)
                     options.Discovery.ScanRoots = [.. configuredRoots];
+                else if (scanRootsSection.Value is { } scalarRoot)
+                    options.Discovery.ScanRoots = string.IsNullOrWhiteSpace(scalarRoot) ? [] : [scalarRoot];
             })
             .ValidateOnStart();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<

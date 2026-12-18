@@ -82,6 +82,36 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void ScalarScanRootReplacesDefault()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "one");
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ThreatInventory:Discovery:ScanRoots"] = root
+        }).Build();
+        using var provider = new ServiceCollection().AddThreatInventoryCore(configuration).BuildServiceProvider();
+
+        Assert.Equal(root, Assert.Single(provider.GetRequiredService<IOptions<ThreatInventoryOptions>>().Value.Discovery.ScanRoots));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("relative")]
+    public void InvalidScalarScanRootFailsValidation(string root)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ThreatInventory:Discovery:ScanRoots"] = root
+        }).Build();
+        using var provider = new ServiceCollection().AddThreatInventoryCore(configuration).BuildServiceProvider();
+        var options = provider.GetRequiredService<IOptions<ThreatInventoryOptions>>();
+
+        var error = Assert.Throws<OptionsValidationException>(() => options.Value);
+        Assert.Contains("Discovery.ScanRoots must contain fully qualified directory paths.", error.Failures);
+    }
+
+    [Fact]
     public void ConfiguredRootsReplaceDefaultsAndStoresResolveFromDi()
     {
         var roots = new[] { Path.Combine(Path.GetTempPath(), "one"), Path.Combine(Path.GetTempPath(), "two") };
