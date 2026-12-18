@@ -94,6 +94,19 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
             findings.AddRange(result.Findings);
             complete &= result.IsComplete;
         }
+        var batchFreshness = new FeedFreshness(Name, timeProvider.GetUtcNow());
+        foreach (var (id, affected) in matches.Skip(MaxAdvisoryLookups))
+        {
+            var link = AdvisoryLink(Uri.EscapeDataString(id));
+            foreach (var app in affected.SelectMany(group => group))
+                findings.Add(new(FeedData.FindingKey(app.Id, FindingType.Vulnerability, id), app.Id,
+                    FindingType.Vulnerability, FindingSeverity.Medium)
+                {
+                    VulnerabilityId = id,
+                    AdvisoryUrl = link,
+                    Freshness = batchFreshness
+                });
+        }
         return new(findings, null) { IsComplete = complete };
 
         async Task<IntelligenceFeedResult> QueryAdvisoryAsync(string id, List<IGrouping<PackageQuery, InstalledApp>> affected)
@@ -114,7 +127,7 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                     .Where(alias => alias.ValueKind == JsonValueKind.String)
                     .Select(alias => alias.GetString()!).Append(id).Where(cve => CveId().IsMatch(cve))
                     .Distinct(StringComparer.Ordinal).ToArray();
-                var link = new Uri("https://osv.dev/vulnerability/" + encodedId);
+                var link = AdvisoryLink(encodedId);
                 var freshness = new FeedFreshness(Name, timeProvider.GetUtcNow())
                 {
                     PublishedAtUtc = advisory.Date("modified") ?? advisory.Date("published")
@@ -143,6 +156,8 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
             return new(advisoryFindings, null);
         }
     }
+
+    private static Uri AdvisoryLink(string encodedId) => new("https://osv.dev/vulnerability/" + encodedId);
 
     private static string? FixedVersion(JsonElement advisory, PackageQuery query)
     {

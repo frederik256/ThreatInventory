@@ -104,8 +104,10 @@ names, host paths, or the full inventory. Set, for example,
 `Intelligence:OsvPackages:example:Ecosystem=npm` and
 `Intelligence:OsvPackages:example:Name=example` for an installed product
 canonically named `example`. Queries are deduplicated and sent in batches;
-OSV returns IDs from the batch API, so details are retrieved once per distinct
-matched advisory. NVD support is not included.
+OSV returns IDs from the batch API. Each scan fetches details for up to 128
+distinct matches; additional matches still produce findings, but may lack a
+fixed version, CVE aliases, or advisory-specific severity. NVD support is not
+included.
 
 Bulk GET payloads and their HTTP validators are persisted in state for conditional
 requests. The `Intelligence` section configures endpoints (`MozillaUrl`,

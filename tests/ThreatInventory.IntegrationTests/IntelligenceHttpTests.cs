@@ -120,6 +120,32 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
     });
 
     [Fact]
+    public async Task OsvReportsConfirmedMatchesBeyondTheAdvisoryDetailBudget()
+    {
+        const string path = "/osv-over-budget";
+        var ids = Enumerable.Range(1, 129).Select(index => new { id = $"TEST-{index}" }).ToArray();
+        var response = System.Text.Json.JsonSerializer.Serialize(new { results = new[] { new { vulns = ids } } });
+        await _wireMock.StubAsync("POST", path + "/querybatch", response);
+        await _wireMock.StubAsync("GET", path + "/vulns/TEST-[0-9]+",
+            """{"id":"{{request.pathSegments.[2]}}","published":"2025-01-01"}""", matchPattern: true);
+        var options = Settings("/unused");
+        options.Value.Intelligence.MaxResponseBytes = 8192;
+        options.Value.Intelligence.OsvBaseUrl = _wireMock.Url(path + "/");
+        options.Value.Intelligence.OsvPackages["example"] = new() { Ecosystem = "npm", Name = "example" };
+        using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
+
+        var result = await new OsvFeed(http, options, TimeProvider.System).QueryAsync([new("a", "Example", "1.0")], null);
+
+        Assert.False(result.IsComplete);
+        Assert.Equal(129, result.Findings.Count);
+        var overflow = Assert.Single(result.Findings, finding => finding.VulnerabilityId == "TEST-129");
+        Assert.NotNull(result.Findings.First().Freshness?.PublishedAtUtc);
+        Assert.Null(overflow.RecommendedVersion);
+        Assert.Null(overflow.Freshness?.PublishedAtUtc);
+        Assert.Equal(FindingSeverity.Medium, overflow.Severity);
+    }
+
+    [Fact]
     public async Task OsvRetrievesAdvisoriesWithColonsAndRejectsDotSegments()
     {
         const string path = "/osv-distro";
@@ -214,13 +240,16 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
         }
 
         public async Task StubAsync(string method, string url, string body, int status = 200, int priority = 5,
-            Dictionary<string, string>? headers = null, Dictionary<string, object>? requestHeaders = null)
+            Dictionary<string, string>? headers = null, Dictionary<string, object>? requestHeaders = null,
+            bool matchPattern = false)
         {
             using var response = await _admin.PostAsJsonAsync(Url("/__admin/mappings"), new
             {
                 priority,
-                request = new { method, url, headers = requestHeaders ?? [] },
-                response = new { status, body, headers = headers ?? [] }
+                request = new { method, url = matchPattern ? null : url, urlPattern = matchPattern ? url : null,
+                    headers = requestHeaders ?? [] },
+                response = new { status, body, headers = headers ?? [],
+                    transformers = matchPattern ? new[] { "response-template" } : Array.Empty<string>() }
             });
             response.EnsureSuccessStatusCode();
         }
