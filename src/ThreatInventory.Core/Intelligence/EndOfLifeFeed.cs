@@ -65,6 +65,7 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                     ended ? FindingSeverity.High : FindingSeverity.Medium)
                 {
                     RecommendedVersion = LatestVersion(latestCycle),
+                    IsApproachingEndOfLife = !ended,
                     AdvisoryUrl = link,
                     Freshness = snapshot.Freshness(document.RootElement.Date("generated_at"))
                 });

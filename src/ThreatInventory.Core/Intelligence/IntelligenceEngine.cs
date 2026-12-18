@@ -50,7 +50,6 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         }
 
         var now = clock.GetUtcNow();
-        var current = await store.LoadAsync(cancellationToken).ConfigureAwait(false);
         var matches = results.SelectMany(result => result.Findings).Where(finding => groups.ContainsKey(finding.AppId))
             .SelectMany(finding => groups[finding.AppId].Select(app => finding with
             {
@@ -60,12 +59,21 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         var releases = results.SelectMany(result => result.Releases).GroupBy(release => release.Product)
             .ToDictionary(group => group.Key, group => group.Aggregate(PreferRelease), StringComparer.Ordinal);
         var previous = original.Apps.ToDictionary(app => app.Id, StringComparer.Ordinal);
+        var kev = new HashSet<string>(results.SelectMany(result => result.KnownExploitedCves),
+            StringComparer.OrdinalIgnoreCase);
+        await store.UpdateAsync(current => Reconcile(current, now, previous, kev, matches, releases, cache,
+            completed, releaseFeeds == completedReleaseFeeds, releaseFeeds > 0), cancellationToken).ConfigureAwait(false);
+    }
+
+    private static ThreatInventoryState Reconcile(ThreatInventoryState current, DateTimeOffset now,
+        Dictionary<string, InstalledApp> previous, HashSet<string> kev, IEnumerable<Finding> matches,
+        Dictionary<string, ProductRelease> releases, Dictionary<string, FeedCacheEntry> cache,
+        HashSet<string> completed, bool releasesComplete, bool hasReleaseFeeds)
+    {
         var evaluated = current.Apps.Where(app => previous.TryGetValue(app.Id, out var scanned) &&
                 ProductIdentity.Key(app) == ProductIdentity.Key(scanned) &&
                 ProductIdentity.VersionKey(app.InstalledVersion) == ProductIdentity.VersionKey(scanned.InstalledVersion))
             .ToDictionary(app => app.Id, StringComparer.Ordinal);
-        var kev = new HashSet<string>(results.SelectMany(result => result.KnownExploitedCves),
-            StringComparer.OrdinalIgnoreCase);
         var existing = current.Findings.ToDictionary(finding => finding.Id, StringComparer.Ordinal);
         var findings = matches.Concat(evaluated.Values.Select(app => Outdated(app, releases)).OfType<Finding>())
             .Where(finding => evaluated.ContainsKey(finding.AppId))
@@ -81,13 +89,13 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                 var canResolve = prior.Id.StartsWith("intel:", StringComparison.Ordinal)
                     && evaluated.ContainsKey(prior.AppId) && prior.Freshness is { } freshness
                     && (prior.Type == FindingType.Outdated
-                        ? releaseFeeds > 0 && releaseFeeds == completedReleaseFeeds
+                        ? hasReleaseFeeds && releasesComplete
                         : completed.Contains(freshness.FeedName));
                 findings.Add(prior.Id, canResolve && prior.Status != FindingStatus.Resolved
                     ? prior with { Status = FindingStatus.Resolved, ResolvedAtUtc = now }
                     : prior);
             }
-            else if (prior.Type == FindingType.Outdated && releaseFeeds != completedReleaseFeeds &&
+            else if (prior.Type == FindingType.Outdated && !releasesComplete &&
                      prior.Status != FindingStatus.Resolved && prior.Freshness?.PublishedAtUtc is { } previousDate &&
                      replacement.Freshness?.PublishedAtUtc is { } newDate && previousDate > newDate)
             {
@@ -101,11 +109,11 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                 continue;
             var isKev = finding.VulnerabilityId is { } reference && (kev.Contains(reference) ||
                 (!completed.Contains(KevFeed.FeedName) &&
-                 (finding.KnownExploited || existing.GetValueOrDefault(id)?.KnownExploited == true)));
+                 (finding.IsKnownExploited || existing.GetValueOrDefault(id)?.IsKnownExploited == true)));
             findings[id] = finding with
             {
                 Status = snoozed.Contains(id) ? FindingStatus.Snoozed : FindingStatus.Active,
-                KnownExploited = isKev,
+                IsKnownExploited = isKev,
                 Severity = isKev && finding.Severity < FindingSeverity.High ? FindingSeverity.High : finding.Severity
             };
         }
@@ -114,14 +122,14 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             if (!cache.TryGetValue(snapshot.FeedName, out var staged) || staged.RetrievedAtUtc < snapshot.RetrievedAtUtc)
                 cache[snapshot.FeedName] = snapshot;
 
-        await store.SaveAsync(current with
+        return current with
         {
             Findings = findings.Values.ToArray(),
             Snoozes = current.Snoozes.Where(snooze => snoozed.Contains(snooze.FindingId) &&
                 (!findings.TryGetValue(snooze.FindingId, out var finding) || finding.Status != FindingStatus.Resolved)).ToArray(),
             FeedCache = cache.Values.ToArray(),
             LastIntelScanUtc = now
-        }, cancellationToken).ConfigureAwait(false);
+        };
     }
 
     private static Finding? Outdated(InstalledApp app, IReadOnlyDictionary<string, ProductRelease> releases)

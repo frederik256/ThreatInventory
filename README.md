@@ -85,9 +85,8 @@ is capped at 25 findings, with at least five minutes between attempts. A failed
 send is eligible on a later pass. A crash or state write failure between SMTP
 acceptance and recording the receipt can cause a resend.
 
-The intelligence scheduler should call `ActionEmailAlerts.ProcessAsync`
-after committing each evaluation. Update individual sections of local state
-through `IStateStore.UpdateAsync` to preserve receipts and concurrent changes.
+The intelligence scheduler processes alerts after saving each evaluation. It
+uses `IStateStore.UpdateAsync` to preserve alert receipts and concurrent changes.
 
 ## Batch intelligence
 

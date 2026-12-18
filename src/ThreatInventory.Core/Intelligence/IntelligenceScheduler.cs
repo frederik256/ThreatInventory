@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using ThreatInventory.Core.Alerts;
 using ThreatInventory.Core.Configuration;
 
 namespace ThreatInventory.Core.Intelligence;
@@ -11,7 +12,8 @@ public interface IIntelligenceScanTrigger
 }
 
 public sealed class IntelligenceScheduler(IntelligenceEngine engine, IOptions<ThreatInventoryOptions> options,
-    TimeProvider clock, ILogger<IntelligenceScheduler> logger) : BackgroundService, IIntelligenceScanTrigger
+    TimeProvider clock, ILogger<IntelligenceScheduler> logger, ActionEmailAlerts? alerts = null)
+    : BackgroundService, IIntelligenceScanTrigger
 {
     private readonly object _gate = new();
     private readonly SemaphoreSlim _signal = new(0, 1);
@@ -51,6 +53,18 @@ public sealed class IntelligenceScheduler(IntelligenceEngine engine, IOptions<Th
                 try
                 {
                     await engine.RunAsync(stoppingToken).ConfigureAwait(false);
+                    if (alerts is not null)
+                    {
+                        try
+                        {
+                            await alerts.ProcessAsync(stoppingToken).ConfigureAwait(false);
+                        }
+                        catch (Exception exception) when (exception is IOException or InvalidOperationException
+                                                           or UnauthorizedAccessException or InvalidDataException)
+                        {
+                            logger.LogWarning("Intelligence scan could not process email alerts.");
+                        }
+                    }
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
                 {

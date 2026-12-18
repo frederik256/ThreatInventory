@@ -38,7 +38,6 @@ public sealed record Finding(string Id, string AppId, FindingType Type, FindingS
     public FeedFreshness? Freshness { get; init; }
     public DateTimeOffset? ResolvedAtUtc { get; init; }
     public string? VulnerabilityId { get; init; }
-    public bool KnownExploited { get; init; }
 }
 
 public sealed record FindingSnooze(string FindingId, DateTimeOffset UntilUtc, string Reason);

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Alerts;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Intelligence;
 using ThreatInventory.Core.Models;
@@ -109,7 +110,7 @@ public sealed class IntelligenceTests
 
         var finding = Assert.Single(store.State.Findings);
         Assert.Equal(FindingStatus.Snoozed, finding.Status);
-        Assert.True(finding.KnownExploited);
+        Assert.True(finding.IsKnownExploited);
         Assert.Equal(FindingSeverity.High, finding.Severity);
 
         var successful = new TestFeed(OsvFeed.FeedName, (_, _) => Task.FromResult<IntelligenceFeedResult>(new([], null)));
@@ -154,6 +155,30 @@ public sealed class IntelligenceTests
     }
 
     [Fact]
+    public async Task SchedulerProcessesEmailAfterSavingEvaluation()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var store = new MemoryStore { State = new() { Apps = [new("a", "App", "1.0")] } };
+        var settings = Options.Create(new ThreatInventoryOptions { Smtp = new() { Host = "smtp.example" } });
+        var clock = TimeProvider.System;
+        var notifier = new TestNotifier();
+        var alerts = new ActionEmailAlerts(store, notifier, settings, clock);
+        var feed = new TestFeed("test", (_, _) => Task.FromResult<IntelligenceFeedResult>(new(
+            [new("source", "a", FindingType.Vulnerability, FindingSeverity.High)], null)));
+        using var scheduler = new IntelligenceScheduler(Engine(store, feed), settings, clock,
+            NullLogger<IntelligenceScheduler>.Instance, alerts);
+
+        await scheduler.StartAsync(timeout.Token);
+        var email = Assert.Single(await notifier.Sent.Task.WaitAsync(timeout.Token));
+        await scheduler.StopAsync(timeout.Token);
+
+        Assert.Equal("App", email.ProductName);
+        Assert.Equal(FindingType.Vulnerability, email.Type);
+        Assert.NotNull(store.State.LastIntelScanUtc);
+        Assert.Single(store.State.EmailAlerts);
+    }
+
+    [Fact]
     public async Task SchedulerRunsPeriodicallyWithoutATrigger()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -190,6 +215,18 @@ public sealed class IntelligenceTests
         }
     }
 
+    private sealed class TestNotifier : IEmailNotifier
+    {
+        public TaskCompletionSource<IReadOnlyList<EmailAlert>> Sent { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task NotifyAsync(IReadOnlyList<EmailAlert> updates, CancellationToken cancellationToken = default)
+        {
+            Sent.TrySetResult(updates);
+            return Task.CompletedTask;
+        }
+    }
+
     private class TestFeed(string name, Func<IReadOnlyList<InstalledApp>, CancellationToken, Task<IntelligenceFeedResult>> query)
         : IIntelligenceFeed
     {
@@ -206,6 +243,8 @@ public sealed class IntelligenceTests
         public ThreatInventoryState State { get; set; } = new();
         public SemaphoreSlim Saved { get; } = new(0);
         public Task<ThreatInventoryState> LoadAsync(CancellationToken cancellationToken = default) => Task.FromResult(State);
+        public Task UpdateAsync(Func<ThreatInventoryState, ThreatInventoryState> update,
+            CancellationToken cancellationToken = default) => SaveAsync(update(State), cancellationToken);
         public Task SaveAsync(ThreatInventoryState state, CancellationToken cancellationToken = default)
         {
             State = state;
