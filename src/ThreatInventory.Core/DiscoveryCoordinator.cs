@@ -145,16 +145,25 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
     private static InstalledApp[] MergeApps(IEnumerable<InstalledApp> apps) => apps
         .Where(app => !string.IsNullOrWhiteSpace(app.ProductName) && !string.IsNullOrWhiteSpace(app.InstalledVersion))
         .GroupBy(app => NormalizeProduct(app.ProductName), StringComparer.Ordinal)
+        .SelectMany(product =>
+        {
+            var groups = product.GroupBy(app => NormalizeProduct(app.Vendor ?? ""), StringComparer.Ordinal).ToArray();
+            var known = groups.Where(group => group.Key.Length > 0).ToArray();
+            if (known.Length == 1)
+                return new[] { (Product: product.Key, Vendor: known[0].Key, Apps: product.AsEnumerable()) };
+            return groups.Select(group => (Product: product.Key, Vendor: group.Key, Apps: group.AsEnumerable()));
+        })
         .Select(group =>
         {
-            var preferred = group.OrderBy(app => app.Evidence.Select(evidence => evidence.Source).DefaultIfEmpty().Min())
+            var preferred = group.Apps.OrderBy(app => app.Evidence.Select(evidence => evidence.Source).DefaultIfEmpty().Min())
                 .ThenBy(app => Version.TryParse(app.InstalledVersion, out var version) ? version : null)
                 .ThenBy(app => app.InstalledVersion, StringComparer.Ordinal)
                 .ThenBy(app => app.ProductName, StringComparer.Ordinal)
                 .ThenBy(app => app.Vendor, StringComparer.Ordinal)
                 .ThenBy(app => app.InstallDirectory, StringComparer.Ordinal)
                 .ThenBy(app => app.Id, StringComparer.Ordinal).ToArray();
-            var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(group.Key)));
+            var key = $"{group.Product.Length}:{group.Product}{group.Vendor}";
+            var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
             return preferred[0] with
             {
                 Id = id,

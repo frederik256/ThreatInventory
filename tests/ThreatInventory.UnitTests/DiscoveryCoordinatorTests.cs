@@ -14,9 +14,30 @@ public sealed class DiscoveryCoordinatorTests
     private static readonly string Executable = Path.Combine(Path.GetTempPath(), "Editor", "editor.exe");
 
     [Fact]
+    public async Task SameNameProductsFromDifferentVendorsGetDistinctIds()
+    {
+        var registry = new Collector { Snapshot =
+            [App(DiscoverySource.Registry, "Editor", "1.2") with { Vendor = "Acme" },
+             App(DiscoverySource.Registry, "Editor", "2.3") with { Vendor = "Other" }] };
+        var scanner = new Scanner
+        {
+            Snapshot = new([App(DiscoverySource.FileSystem, "editor", "1.2", Executable) with { Vendor = " ACME " },
+                App(DiscoverySource.FileSystem, "Editor", "3.4", Executable + ".bin")], [])
+        };
+        var store = new StateStore();
+        var coordinator = Coordinator(registry, scanner, store, new Clock());
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Equal(3, store.State.Apps.Select(app => app.Id).Distinct().Count());
+        Assert.Equal(2, Assert.Single(store.State.Apps, app => app.Vendor == "Acme").Evidence.Count);
+        Assert.Single(Assert.Single(store.State.Apps, app => app.Vendor == "Other").Evidence);
+        Assert.Single(Assert.Single(store.State.Apps, app => app.Vendor is null).Evidence);
+    }
+
+    [Fact]
     public async Task ScopedHooksKeepRemainingEvidenceThenReconcileTheLastRemoval()
     {
-        var registry = new Collector { Snapshot = [App(DiscoverySource.Registry, "Example  Editor", "1.2")] };
+        var registry = new Collector { Snapshot = [App(DiscoverySource.Registry, "Example  Editor", "1.2") with
+            { Vendor = "Vendor" }] };
         var scanner = new Scanner { Snapshot = new([App(DiscoverySource.FileSystem, "example editor", "1.2.1",
             Executable)], []) };
         var store = new StateStore();
