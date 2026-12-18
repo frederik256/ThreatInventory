@@ -97,12 +97,13 @@ internal static class LiveScanOutput
         if (animate)
         {
             var frame = 0;
-            await console.Live(ScanPanel(runs, rejections, frame)).StartAsync(async context =>
+            var unicode = console.Profile.Capabilities.Unicode;
+            await console.Live(ScanPanel(runs, rejections, frame, unicode)).StartAsync(async context =>
             {
                 context.Refresh();
                 await UntilDoneAsync(() =>
                 {
-                    context.UpdateTarget(ScanPanel(runs, rejections, ++frame));
+                    context.UpdateTarget(ScanPanel(runs, rejections, ++frame, unicode));
                     context.Refresh();
                 });
             });
@@ -153,8 +154,11 @@ internal static class LiveScanOutput
 
     private static bool IsPending(ScanProgressSnapshot run) => run.State is "queued" or "running";
 
-    private static Panel ScanPanel(ScanProgressSnapshot[] runs, Text[] rejections, int? frame = null)
+    internal static Panel ScanPanel(ScanProgressSnapshot[] runs, Text[] rejections, int? frame = null,
+        bool unicode = false)
     {
+        var full = unicode ? '━' : '=';
+        var empty = unicode ? '─' : '-';
         var sections = new List<IRenderable>(rejections);
         foreach (var run in runs)
         {
@@ -170,8 +174,8 @@ internal static class LiveScanOutput
                 {
                     var offset = tick % 18;
                     var bar = unknown && phase.State == "running"
-                        ? new string('─', offset) + "━━━" + new string('─', 17 - offset)
-                        : new string('━', filled) + new string('─', 20 - filled);
+                        ? new string(empty, offset) + new string(full, 3) + new string(empty, 17 - offset)
+                        : new string(full, filled) + new string(empty, 20 - filled);
                     progress = bar + " " + progress;
                 }
                 table.AddRow(new Text(ControlOutput.Safe(phase.Name)), new Text(ControlOutput.Units(phase)),

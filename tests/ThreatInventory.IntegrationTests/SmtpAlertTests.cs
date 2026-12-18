@@ -31,7 +31,8 @@ public sealed class SmtpAlertTests
         serverRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
             new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, true));
         using var server = serverRequest.CreateSelfSigned(now.AddHours(-1), now.AddHours(1));
-        using var trustStore = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
+        var trustLocation = OperatingSystem.IsWindows() ? StoreLocation.LocalMachine : StoreLocation.CurrentUser;
+        using var trustStore = new X509Store(StoreName.Root, trustLocation);
         trustStore.Open(OpenFlags.ReadWrite);
         using var trustAnchor = X509CertificateLoader.LoadCertificate(server.RawData);
         trustStore.Add(trustAnchor);

@@ -37,10 +37,13 @@ public static class ControlOutput
             return new Rows(table, new Text("Scan activity is not available from this service."));
 
         var runs = LiveScanOutput.ReadRuns(activity);
-        if (runs.Length == 0)
-            return new Rows(table, new Text("No scans running."));
-
         var scans = new Table().AddColumns("Scan", "Current phase", "Elapsed", "Items processed", "Phase progress");
+        if (runs.Length == 0)
+        {
+            scans.AddRow("Idle", "—", "—", "—", "—");
+            return new Rows(table, scans, new Text("No scans running."));
+        }
+
         foreach (var run in runs)
         {
             var phase = run.Phases.FirstOrDefault(p => p.State == "running");

@@ -84,7 +84,8 @@ add `--json` for scriptable output. Errors return a nonzero exit code.
 | `config` | Show effective non-secret configuration, validation, and whether each credential is set. |
 
 Progress counts are work units (for example, collectors or feeds), not elapsed-time
-estimates. The filesystem phase shows how many files have been processed, with an
+estimates. When idle, status shows the progress fields as unavailable. The
+filesystem phase shows how many files have been processed, with an
 indeterminate bar because the total is not known in advance. Ctrl+C stops watching
 or waiting; it does not cancel work in the service. When stdout is redirected, watch prints snapshots instead of an
 animated panel, and scan prints only the final result. `status --watch --json`
@@ -338,7 +339,9 @@ dotnet test tests/ThreatInventory.E2ETests --configuration Release --no-build
 ```
 
 To run only the authenticated STARTTLS and deduplication test against a disposable
-Mailpit container:
+Mailpit container, use an elevated shell on Windows. The test temporarily
+trusts its generated server certificate in the local machine root store on
+Windows and removes it during cleanup.
 
 ```sh
 dotnet test tests/ThreatInventory.IntegrationTests --configuration Release --filter FullyQualifiedName~SmtpAlertTests
