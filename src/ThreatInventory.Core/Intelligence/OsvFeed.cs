@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Cvss.Suite;
 using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
@@ -113,13 +114,14 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                 {
                     PublishedAtUtc = advisory.Date("modified") ?? advisory.Date("published")
                 };
+                var severity = Severity(advisory);
                 foreach (var group in affected)
                 {
                     var fixedVersion = FixedVersion(advisory, group.Key);
                     foreach (var app in group)
                     foreach (var reference in cves.Length == 0 ? [id] : cves)
                         advisoryFindings.Add(new(FeedData.FindingKey(app.Id, FindingType.Vulnerability, reference),
-                            app.Id, FindingType.Vulnerability, Severity(advisory))
+                            app.Id, FindingType.Vulnerability, severity)
                         {
                             VulnerabilityId = reference,
                             AdvisoryUrl = link,
@@ -169,6 +171,36 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
 
     private static FindingSeverity Severity(JsonElement advisory)
     {
+        FindingSeverity? highest = null;
+        foreach (var entry in advisory.Array("severity"))
+        {
+            if (entry.Text("type") is not ("CVSS_V2" or "CVSS_V3" or "CVSS_V4") ||
+                entry.Text("score") is not { Length: > 0 and <= 512 } vector)
+                continue;
+            try
+            {
+                var cvss = CvssSuite.Create(vector);
+                if (!cvss.IsValid())
+                    continue;
+                var score = cvss is Cvss.Suite.Cvss40.Cvss ? cvss.Score() : cvss.BaseScore();
+                var severity = score switch
+                {
+                    >= 9 => FindingSeverity.Critical,
+                    >= 7 => FindingSeverity.High,
+                    >= 4 => FindingSeverity.Medium,
+                    _ => FindingSeverity.Low
+                };
+                if (highest is null || severity > highest)
+                    highest = severity;
+            }
+            catch (Exception exception) when (exception is ArgumentException or FormatException or InvalidOperationException)
+            {
+                continue;
+            }
+        }
+        if (highest is { } result)
+            return result;
+
         var value = advisory.TryGetProperty("database_specific", out var database) ?
             database.Text("severity")?.ToUpperInvariant() : null;
         return value switch

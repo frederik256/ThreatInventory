@@ -118,6 +118,25 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
         Assert.Equal("intel:Vulnerability:CVE-2025-1234:a", finding.Id);
     }
 
+    [Theory]
+    [InlineData("v2", "CVSS_V2", "AV:N/AC:L/Au:N/C:C/I:C/A:C", FindingSeverity.Critical)]
+    [InlineData("v3", "CVSS_V3", "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", FindingSeverity.Critical)]
+    [InlineData("v4", "CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:H/SI:H/SA:H", FindingSeverity.Critical)]
+    [InlineData("invalid", "CVSS_V3", "CVSS:3.1/AV:BROKEN", FindingSeverity.Medium)]
+    public async Task OsvUsesStandardCvssSeverity(string sample, string type, string vector, FindingSeverity expected)
+    {
+        var path = "/osv-severity-" + sample;
+        await _wireMock.StubAsync("POST", path + "/querybatch", """{"results":[{"vulns":[{"id":"ADV-1"}]}]}""");
+        await _wireMock.StubAsync("GET", path + "/vulns/ADV-1",
+            $$"""{"id":"ADV-1","severity":[{"type":"{{type}}","score":"{{vector}}"}]}""");
+        var options = Settings("/unused");
+        options.Value.Intelligence.OsvBaseUrl = _wireMock.Url(path + "/");
+        options.Value.Intelligence.OsvPackages["example"] = new() { Ecosystem = "npm", Name = "example" };
+        using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
+        var result = await new OsvFeed(http, options, TimeProvider.System).QueryAsync([new("a", "Example", "1.0")], null);
+        Assert.Equal(expected, Assert.Single(result.Findings).Severity);
+    }
+
     private static IIntelligenceFeed Feed(string name, FeedHttpClient http, IOptions<ThreatInventoryOptions> options) =>
         name switch
         {
