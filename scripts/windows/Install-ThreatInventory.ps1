@@ -157,10 +157,15 @@ function Get-InstallerConfiguration {
         Assert-PlainItem $item
         if ($item.PSIsContainer) { throw 'Expected a Windows service settings file.' }
         $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
-        $pattern = '"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/'
+        $stringPattern = '"(?:\\.|[^"\\])*"'
+        $pattern = $stringPattern + '|//[^\r\n]*|/\*[\s\S]*?\*/'
         $json = [regex]::Replace($json, $pattern, {
             param($match)
             if ($match.Value.StartsWith('/')) { ' ' } else { $match.Value }
+        })
+        $json = [regex]::Replace($json, $stringPattern + '|,(?=[ \t\r\n]*[\]}])', {
+            param($match)
+            if ($match.Value -ne ',') { $match.Value }
         })
         if (-not $json.TrimStart().StartsWith('{')) {
             throw 'Windows service settings must contain a JSON object.'
