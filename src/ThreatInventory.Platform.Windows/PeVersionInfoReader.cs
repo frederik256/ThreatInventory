@@ -22,10 +22,13 @@ internal sealed class PeVersionInfoReader : IPeVersionInfoReader
         try
         {
             var position = stream.Position;
+            var remaining = stream.Length - position;
+            if (remaining < 2)
+                return null;
             if (stream.ReadByte() != 'M' || stream.ReadByte() != 'Z')
                 return null;
             stream.Position = position;
-            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen, (int)Math.Min(remaining, int.MaxValue));
             var header = pe.PEHeaders.PEHeader;
             if (header is null || (pe.PEHeaders.CoffHeader.Characteristics & Characteristics.ExecutableImage) == 0)
                 return null;
@@ -34,7 +37,8 @@ internal sealed class PeVersionInfoReader : IPeVersionInfoReader
                 version = version with { Vendor = ReadEmbeddedSigner(stream, header.CertificateTableDirectory) };
             return version;
         }
-        catch (Exception ex) when (ex is BadImageFormatException or EndOfStreamException or BudgetExceededException)
+        catch (Exception ex) when (ex is BadImageFormatException or EndOfStreamException or BudgetExceededException
+            or ArgumentOutOfRangeException or OverflowException)
         {
             return null;
         }

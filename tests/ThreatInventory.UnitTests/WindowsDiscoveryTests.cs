@@ -110,6 +110,17 @@ public sealed class WindowsDiscoveryTests
     }
 
     [Fact]
+    public void PeReaderReadsVersionFromFilesLargerThanTwoGiBWithinBudget()
+    {
+        using var file = File.OpenRead(typeof(WindowsDiscoveryTests).Assembly.Location);
+        using var large = new CountingStream(file, (long)int.MaxValue + 1);
+        var version = new PeVersionInfoReader().Read(large, 65536);
+        Assert.NotNull(version);
+        Assert.Equal("ThreatInventory.UnitTests", version.ProductName);
+        Assert.InRange(large.BytesRead, 1, 65536);
+    }
+
+    [Fact]
     public void PeReaderHonorsReadBudgetAndHandlesTruncatedAndNonPeFiles()
     {
         var reader = new PeVersionInfoReader();
@@ -295,13 +306,13 @@ public sealed class WindowsDiscoveryTests
         }
     }
 
-    private sealed class CountingStream(Stream inner) : Stream
+    private sealed class CountingStream(Stream inner, long? length = null) : Stream
     {
         public int BytesRead { get; private set; }
         public override bool CanRead => true;
         public override bool CanSeek => true;
         public override bool CanWrite => false;
-        public override long Length => inner.Length;
+        public override long Length => length ?? inner.Length;
         public override long Position { get => inner.Position; set => inner.Position = value; }
         public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
         public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
