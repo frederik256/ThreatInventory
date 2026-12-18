@@ -5,6 +5,8 @@ using ThreatInventory.Core;
 await Host.CreateDefaultBuilder(args)
     .UseWindowsService(options => options.ServiceName = "ThreatInventory")
     .UseSystemd()
-    .ConfigureServices(services => services.AddHostedService<InventoryWorker>())
+    .ConfigureServices((context, services) => services
+        .AddThreatInventoryCore(context.Configuration)
+        .AddHostedService<InventoryWorker>())
     .Build()
     .RunAsync();
