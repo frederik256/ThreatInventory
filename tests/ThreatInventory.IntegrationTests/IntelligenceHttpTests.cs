@@ -101,6 +101,23 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
         }
     });
 
+    [Fact]
+    public async Task OsvUsesAnUpstreamCveAsTheFindingIdentity()
+    {
+        await _wireMock.StubAsync("POST", "/osv-upstream/querybatch", """{"results":[{"vulns":[{"id":"DISTRO-1"}]}]}""");
+        await _wireMock.StubAsync("GET", "/osv-upstream/vulns/DISTRO-1",
+            """{"id":"DISTRO-1","upstream":["CVE-2025-1234"]}""");
+        var options = Settings("/unused");
+        options.Value.Intelligence.OsvBaseUrl = _wireMock.Url("/osv-upstream/");
+        options.Value.Intelligence.OsvPackages["example"] = new() { Ecosystem = "npm", Name = "example" };
+        using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
+        var result = await new OsvFeed(http, options, TimeProvider.System).QueryAsync([new("a", "Example", "1.0")], null);
+
+        var finding = Assert.Single(result.Findings);
+        Assert.Equal("CVE-2025-1234", finding.VulnerabilityId);
+        Assert.Equal("intel:Vulnerability:CVE-2025-1234:a", finding.Id);
+    }
+
     private static IIntelligenceFeed Feed(string name, FeedHttpClient http, IOptions<ThreatInventoryOptions> options) =>
         name switch
         {

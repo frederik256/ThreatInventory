@@ -104,7 +104,8 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                     throw new InvalidDataException("OSV advisory ID did not match the request.");
                 if (advisory.Text("withdrawn") is not null)
                     return new([], null);
-                var cves = advisory.Array("aliases").Where(alias => alias.ValueKind == JsonValueKind.String)
+                var cves = advisory.Array("aliases").Concat(advisory.Array("upstream"))
+                    .Where(alias => alias.ValueKind == JsonValueKind.String)
                     .Select(alias => alias.GetString()!).Append(id).Where(cve => CveId().IsMatch(cve))
                     .Distinct(StringComparer.Ordinal).ToArray();
                 var link = new Uri("https://osv.dev/vulnerability/" + id);
