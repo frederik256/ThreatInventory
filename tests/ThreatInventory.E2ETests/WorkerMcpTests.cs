@@ -39,7 +39,8 @@ public sealed class WorkerMcpTests
                     new("inventory-only", "Inventory Only App", "2.0"),
                     new("metadata-leak", @"C:\Users\private-user\misleading.exe", @"\\private-host.internal\file"),
                     new("hostname-in-metadata", $"Editor ({Environment.MachineName}.example.com)", "3.0"),
-                    new("rocket-chat", "Rocket.Chat", "4.0")
+                    new("rocket-chat", "Rocket.Chat", "4.0"),
+                    new("sql-server", "SQL Server", "17.0.5075.4 CU11+GDR")
                 ],
                 Findings = [
                     new("private-internal-id", "private-app-id", FindingType.Vulnerability, FindingSeverity.High)
@@ -60,7 +61,11 @@ public sealed class WorkerMcpTests
                         Freshness = new("private-host.internal", DateTimeOffset.UtcNow)
                     },
                     new("hostname-finding", "hostname-in-metadata", FindingType.Outdated, FindingSeverity.Low),
-                    new("rocket-chat-finding", "rocket-chat", FindingType.Outdated, FindingSeverity.Medium)
+                    new("rocket-chat-finding", "rocket-chat", FindingType.Outdated, FindingSeverity.Medium),
+                    new("sql-server-finding", "sql-server", FindingType.EndOfLife, FindingSeverity.Medium)
+                    {
+                        RecommendedVersion = "17.0.5080.1 CU12+GDR"
+                    }
                 ]
             });
 
@@ -121,9 +126,12 @@ public sealed class WorkerMcpTests
                 Assert.Equal("osv", details.StructuredContent!.Value.GetProperty("freshness").GetProperty("feedName").GetString());
                 var all = await Call("list_updates", new());
                 var updates = all.StructuredContent!.Value.GetProperty("updates");
-                Assert.Equal(4, updates.GetArrayLength());
+                Assert.Equal(5, updates.GetArrayLength());
                 Assert.Contains(updates.EnumerateArray(), item => item.GetProperty("productName").GetString() == "Rocket.Chat");
                 Assert.Equal(2, updates.EnumerateArray().Count(item => item.GetProperty("productName").GetString() is null));
+                var sql = Assert.Single(updates.EnumerateArray(), item => item.GetProperty("productName").GetString() == "SQL Server");
+                Assert.Equal("17.0.5075.4 CU11+GDR", sql.GetProperty("installedVersion").GetString());
+                Assert.Equal("17.0.5080.1 CU12+GDR", sql.GetProperty("recommendedVersion").GetString());
                 foreach (var response in new[] { list, details, all })
                     foreach (var sensitive in new[] { "private-", "HKLM", "Inventory Only App", "secret-app",
                         "internal-vendor", $"{Environment.MachineName}.example.com", token })

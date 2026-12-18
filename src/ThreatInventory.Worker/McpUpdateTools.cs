@@ -157,7 +157,8 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
     }
 
     private static string? PublicVersion(string? value) =>
-        value is { Length: > 0 and <= 64 } && VersionPattern().IsMatch(value) ? value : null;
+        value is { Length: > 0 and <= 64 } && VersionPattern().IsMatch(value) &&
+        !value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(IsPrivateProductWord) ? value : null;
 
     private static Uri? PublicAdvisory(Uri? url)
     {
@@ -197,7 +198,7 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
     [GeneratedRegex(@"\A[\p{L}\p{N}.][\p{L}\p{N} .()+_-]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex ProductPattern();
 
-    [GeneratedRegex(@"\A[vV]?[0-9][0-9A-Za-z.+_-]*\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A[vV]?[0-9][0-9A-Za-z.+_-]*(?: +[0-9A-Za-z][0-9A-Za-z.+_-]*)*\z", RegexOptions.CultureInvariant)]
     private static partial Regex VersionPattern();
 
     [GeneratedRegex(@"\ACVE-[0-9]{4}-[0-9]{4,}\z", RegexOptions.CultureInvariant)]
