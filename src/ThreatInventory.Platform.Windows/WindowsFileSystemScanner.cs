@@ -78,7 +78,7 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                 roots.Add(target);
 
         var apps = new ConcurrentBag<InstalledApp>();
-        var fingerprints = new ConcurrentDictionary<string, BinaryFingerprint>(ScanPaths.Comparer);
+        var fingerprints = new ConcurrentDictionary<string, BinaryFingerprint>(StringComparer.Ordinal);
         var unreadable = new ConcurrentBag<string>();
         void Inaccessible(string path, Exception? exception = null)
         {

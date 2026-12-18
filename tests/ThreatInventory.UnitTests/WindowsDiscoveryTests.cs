@@ -238,6 +238,27 @@ public sealed class WindowsDiscoveryTests
         Assert.Equal(1, attributeReads[library]);
     }
 
+    [Fact]
+    public async Task ScannerKeepsSeparateFingerprintsForCaseDistinctBinaries()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "discovery");
+        var first = Path.Combine(root, "App.exe");
+        var second = Path.Combine(root, "app.exe");
+        var files = new ScanFileSystemStub
+        {
+            Directories = [root],
+            Children = new() { [root] = [first, second] },
+            OpenFile = path => new MemoryStream(new byte[path == first ? 1 : 2])
+        };
+
+        var result = await Scanner(files, new PeReaderStub())
+            .ScanSnapshotAsync(new DiscoveryOptions { ScanRoots = [root] }, default);
+
+        Assert.Equal(2, result.Fingerprints.Count);
+        Assert.Equal(1, result.Fingerprints[first].Size);
+        Assert.Equal(2, result.Fingerprints[second].Size);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

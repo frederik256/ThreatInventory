@@ -113,7 +113,7 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             var manifest = previous.Reconcile(observed, IsCovered);
             var manifestSources = manifest.Entries.Select(entry => entry.Source).ToHashSet();
             var manifestPaths = manifest.Entries.Where(entry => entry.Source == DiscoverySource.FileSystem)
-                .Select(entry => entry.KeyId).ToHashSet(PathComparer);
+                .Select(entry => entry.KeyId).ToHashSet(StringComparer.Ordinal);
 
             bool KeepLegacyEvidence(VersionEvidence evidence) => evidence.Source == DiscoverySource.FileSystem
                 ? evidence.Location is { } path
@@ -205,16 +205,11 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         return string.Join(' ', product.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
     }
 
-    private static StringComparison PathComparison => OperatingSystem.IsWindows() ?
-        StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-    private static StringComparer PathComparer => OperatingSystem.IsWindows() ?
-        StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-
     private static bool Contains(string directory, string path)
     {
         directory = Path.TrimEndingDirectorySeparator(directory);
-        return directory.Equals(path, PathComparison) || (path.Length > directory.Length &&
-            path.StartsWith(directory, PathComparison) && (Path.EndsInDirectorySeparator(directory) ||
+        return directory.Equals(path, StringComparison.Ordinal) || (path.Length > directory.Length &&
+            path.StartsWith(directory, StringComparison.Ordinal) && (Path.EndsInDirectorySeparator(directory) ||
                 path[directory.Length] == Path.DirectorySeparatorChar || path[directory.Length] == Path.AltDirectorySeparatorChar));
     }
 }

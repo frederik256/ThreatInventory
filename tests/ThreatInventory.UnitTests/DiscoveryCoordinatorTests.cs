@@ -233,6 +233,31 @@ public sealed class DiscoveryCoordinatorTests
     }
 
     [Fact]
+    public async Task UnreadableBinaryIsIndependentOfCaseDistinctSibling()
+    {
+        var otherPath = Path.Combine(Path.GetDirectoryName(Executable)!, "Editor.exe");
+        var blocked = App(DiscoverySource.FileSystem, "Blocked Editor", "1.0", Executable);
+        var readable = App(DiscoverySource.FileSystem, "Readable Editor", "1.0", otherPath);
+        var scanner = new Scanner { Snapshot = new([blocked, readable], []) };
+        var store = new StateStore();
+        var clock = new Clock();
+        var coordinator = Coordinator(new Collector(), scanner, store, clock);
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Equal(2, store.State.Apps.Count);
+
+        scanner.Snapshot = new([App(DiscoverySource.FileSystem, "Readable Editor", "2.0", otherPath)], [Executable]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Equal("1.0", Assert.Single(store.State.Apps, app => app.ProductName == "Blocked Editor").InstalledVersion);
+        Assert.Equal("2.0", Assert.Single(store.State.Apps, app => app.ProductName == "Readable Editor").InstalledVersion);
+
+        scanner.Snapshot = new([], [Executable]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Equal("Blocked Editor", Assert.Single(store.State.Apps).ProductName);
+    }
+
+    [Fact]
     public async Task UnavailableAllUserMsixSnapshotDoesNotEraseOtherUsersApps()
     {
         var msix = new Collector(DiscoverySource.Msix)

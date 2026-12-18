@@ -12,7 +12,7 @@ public sealed record ScanManifestEntry(DiscoverySource? Source, InstalledApp App
         : App.Id;
 
     internal (DiscoverySource? Source, string Id) Key => (Source,
-        OperatingSystem.IsWindows() && Source is DiscoverySource.FileSystem or DiscoverySource.Registry
+        OperatingSystem.IsWindows() && Source == DiscoverySource.Registry
             ? KeyId.ToUpperInvariant() : KeyId);
 
     internal bool HasSameContents(ScanManifestEntry other) =>
