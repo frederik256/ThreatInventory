@@ -77,7 +77,7 @@ overwrite `DataDirectory`, `ServiceAccount` or the rest of the configuration.
 
 Run `Restart-Service ThreatInventory` and `& $cli config`. The explicit overlay
 mode replaces the loopback listener; the address must be assigned to a local
-interface when the worker starts. Non-overlay socket peers are rejected even
+interface for MCP to start. Non-overlay socket peers are rejected even
 if they supply forwarded IP headers. A CGNAT address is not proof of proxy
 identity, which is why the NetBird policy and the bearer are both required.
 
@@ -143,8 +143,9 @@ header on every request, do not remove the worker's authentication.
   use a server-side connector that meets them.
 - **404/502:** Check the path, Peer target, service status, NetBird connection,
   overlay policy/firewall and listener address. A missing or invalid token
-  disables the listener. A missing overlay IP can fail configuration validation
-  at service startup; connect NetBird and restart the worker. See
+  disables the listener. If the overlay IP is not assigned at startup, the
+  worker logs an error and continues monitoring without MCP. Connect NetBird
+  and restart the worker. See
   [NetBird Reverse Proxy Troubleshooting](https://docs.netbird.io/manage/reverse-proxy/troubleshooting).
 - **413/429:** Request body too large or rate limit reached. Reduce the payload
   or wait before retrying. Leave resource caps in place.

@@ -62,8 +62,8 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
         IPAddress.TryParse(options.Mcp.ListenAddress, out var address);
         if (options.Mcp.EnableNetBirdOverlay)
         {
-            if (!McpNetwork.IsLocalOverlayAddress(address))
-                errors.Add("Mcp.ListenAddress must be an IPv4 address in 100.64.0.0/10 assigned to a local interface when NetBird overlay mode is enabled.");
+            if (!McpNetwork.IsOverlayAddress(address))
+                errors.Add("Mcp.ListenAddress must be an IPv4 address in 100.64.0.0/10 when NetBird overlay mode is enabled.");
         }
         else if (!string.Equals(options.Mcp.ListenAddress, "localhost", StringComparison.OrdinalIgnoreCase) &&
             !(address is not null && IPAddress.IsLoopback(address)))

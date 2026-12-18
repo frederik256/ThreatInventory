@@ -24,6 +24,22 @@ public sealed class McpHttpTests
     private const string ToolsRequest = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""";
 
     [Fact]
+    public async Task UnassignedOverlayAddressDoesNotStartMcpOrBlockMonitoring()
+    {
+        var assigned = NetworkInterface.GetAllNetworkInterfaces()
+            .SelectMany(network => network.GetIPProperties().UnicastAddresses)
+            .Select(unicast => unicast.Address)
+            .ToHashSet();
+        var unassigned = Enumerable.Range(1, 254).Select(number => IPAddress.Parse($"100.127.255.{number}"))
+            .First(address => !assigned.Contains(address));
+        using var host = await StartAsync(overlayAddress: unassigned, reservePortOnOverlay: false);
+
+        var listening = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+        Assert.DoesNotContain(listening, listener => listener.Port == Port(host));
+        Assert.True(host.Services.GetRequiredService<MonitoringService>().Started);
+    }
+
+    [Fact]
     public async Task KestrelBindsOnlyLoopbackAndRequiresBearerAuthentication()
     {
         using var host = await StartAsync();
@@ -192,11 +208,11 @@ public sealed class McpHttpTests
     }
 
     private static async Task<IHost> StartAsync(string? token = Token, int requestsPerMinute = 30, int? port = null,
-        IPAddress? overlayAddress = null)
+        IPAddress? overlayAddress = null, bool reservePortOnOverlay = true)
     {
         if (port is null)
         {
-            using var available = new TcpListener(overlayAddress ?? IPAddress.Loopback, 0);
+            using var available = new TcpListener(reservePortOnOverlay ? overlayAddress ?? IPAddress.Loopback : IPAddress.Loopback, 0);
             available.Start();
             port = ((IPEndPoint)available.LocalEndpoint).Port;
         }

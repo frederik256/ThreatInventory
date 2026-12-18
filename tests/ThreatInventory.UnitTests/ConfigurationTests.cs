@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.NetworkInformation;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -90,27 +88,17 @@ public sealed class ConfigurationTests
         Assert.True(new ThreatInventoryOptionsValidator().Validate(null, options).Failed);
     }
 
-    [Fact]
-    public void OverlayModeRequiresAnAddressAssignedToThisHost()
+    [Theory]
+    [InlineData("100.64.0.0")]
+    [InlineData("100.127.255.255")]
+    public void OverlayConfigurationAcceptsAddressesInTheOverlayRange(string address)
     {
-        var assigned = NetworkInterface.GetAllNetworkInterfaces()
-            .SelectMany(network => network.GetIPProperties().UnicastAddresses)
-            .Select(unicast => unicast.Address)
-            .ToHashSet();
-        var candidate = Enumerable.Range(1, 254).Select(number => IPAddress.Parse($"100.127.255.{number}"))
-            .First(address => !assigned.Contains(address));
         var options = new ThreatInventoryOptions
         {
-            Mcp = new() { ListenAddress = candidate.ToString(), EnableNetBirdOverlay = true }
+            Mcp = new() { ListenAddress = address, EnableNetBirdOverlay = true }
         };
-        var validator = new ThreatInventoryOptionsValidator();
 
-        Assert.True(validator.Validate(null, options).Failed);
-        foreach (var address in assigned.Where(McpNetwork.IsOverlayAddress))
-        {
-            options.Mcp.ListenAddress = address.ToString();
-            Assert.True(validator.Validate(null, options).Succeeded);
-        }
+        Assert.True(new ThreatInventoryOptionsValidator().Validate(null, options).Succeeded);
     }
 
     [Fact]

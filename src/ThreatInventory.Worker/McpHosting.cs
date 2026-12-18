@@ -151,6 +151,14 @@ internal sealed class McpListener(ISecretsStore secrets, IStateStore state, IOpt
             return;
         }
 
+        var mcp = options.Value.Mcp;
+        if (mcp.EnableNetBirdOverlay &&
+            (!IPAddress.TryParse(mcp.ListenAddress, out var address) || !McpNetwork.IsLocalOverlayAddress(address)))
+        {
+            logger.LogError("MCP could not start because the configured NetBird address is not assigned to a local interface. Monitoring will continue without MCP; restart the worker after NetBird connects.");
+            return;
+        }
+
         var listener = new HostBuilder()
             .ConfigureMcpTransport()
             .ConfigureServices(services =>
