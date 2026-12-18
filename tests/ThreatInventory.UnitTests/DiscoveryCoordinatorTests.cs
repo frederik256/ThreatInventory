@@ -97,6 +97,28 @@ public sealed class DiscoveryCoordinatorTests
     }
 
     [Fact]
+    public async Task UnavailableAllUserMsixSnapshotDoesNotEraseOtherUsersApps()
+    {
+        var msix = new Collector(DiscoverySource.Msix)
+        {
+            Snapshot = [App(DiscoverySource.Msix, "Other user's Editor", "1.2")]
+        };
+        var store = new StateStore();
+        var coordinator = Coordinator(msix, new Scanner(), store, new Clock());
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        var installed = Assert.Single(store.State.Apps);
+
+        msix.Snapshot = null;
+        var signal = new InstallChange("", false) { Source = DiscoverySource.Msix };
+        await coordinator.ApplyInstallChangesAsync([signal]);
+        Assert.Equal(installed.Id, Assert.Single(store.State.Apps).Id);
+
+        msix.Snapshot = [];
+        await coordinator.ApplyInstallChangesAsync([signal]);
+        Assert.Empty(store.State.Apps);
+    }
+
+    [Fact]
     public async Task ManualTriggersAreSingleFlightAndRespectCooldown()
     {
         var settle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -234,9 +256,9 @@ public sealed class DiscoveryCoordinatorTests
         }
     }
 
-    private sealed class Collector : IRegisteredAppSnapshot
+    private sealed class Collector(DiscoverySource source = DiscoverySource.Registry) : IRegisteredAppSnapshot
     {
-        public DiscoverySource Source => DiscoverySource.Registry;
+        public DiscoverySource Source => source;
         public IReadOnlyList<InstalledApp>? Snapshot { get; set; } = [];
         public Task BlockOn { get; init; } = Task.CompletedTask;
         public int Calls { get; private set; }

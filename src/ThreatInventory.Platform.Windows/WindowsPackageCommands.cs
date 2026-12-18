@@ -20,8 +20,7 @@ internal sealed class WindowsPackageCommands : IWindowsPackageCommands
     public Task<string?> GetMsixAsync(CancellationToken cancellationToken) =>
         RunAsync(PowerShellPath, cancellationToken, "-NoProfile", "-NonInteractive", "-Command", Utf8Output +
             "$ErrorActionPreference = 'Stop'; " +
-            "$apps = try { Get-AppxPackage -AllUsers -PackageTypeFilter Main } " +
-            "catch { Get-AppxPackage -PackageTypeFilter Main }; " +
+            "$apps = Get-AppxPackage -AllUsers -PackageTypeFilter Main; " +
             "ConvertTo-Json -Compress -InputObject @($apps | Select-Object Name,Publisher,InstallLocation," +
             "IsFramework,IsResourcePackage,NonRemovable,@{n='Version';e={$_.Version.ToString()}})");
 

@@ -38,8 +38,9 @@ excluded, and you can add `Discovery:ExcludePaths` and `Discovery:ExcludeGlobs`.
 Scans run concurrently across volumes, bounded by `Discovery:MaxConcurrencyPerDisk`
 and `Discovery:MaxPeHeaderReadBytes`; reparse points are skipped by default.
 Discovery uses the service identity's read permissions and does not elevate itself.
-`HKCU` is the service identity's hive; all-user MSIX metadata is used when accessible,
-and winget is optional. PE metadata and embedded signer names are inventory hints,
+`HKCU` is the service identity's hive. MSIX discovery requires access to the
+all-users inventory; a denied query is not treated as an uninstall. Winget is optional.
+PE metadata and embedded signer names are inventory hints,
 not signature validation. Unavailable sources retain their previous evidence until
 a successful scan can confirm a removal.
 
