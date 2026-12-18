@@ -44,7 +44,9 @@ public sealed class JsonStateStore(string path, IFilePermissionEnforcer permissi
         try
         {
             var state = await ReadAsync(cancellationToken).ConfigureAwait(false);
-            await WriteAsync(update(state), cancellationToken).ConfigureAwait(false);
+            var updated = update(state);
+            if (!ReferenceEquals(updated, state))
+                await WriteAsync(updated, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

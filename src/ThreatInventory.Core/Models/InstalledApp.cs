@@ -12,6 +12,7 @@ public enum DiscoverySource
 public sealed record VersionEvidence(DiscoverySource Source, string Version)
 {
     public string? Location { get; init; }
+    public bool IsFileVersion { get; init; }
 }
 
 public sealed record InstalledApp(string Id, string ProductName, string InstalledVersion)
