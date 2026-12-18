@@ -106,6 +106,8 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                         (info.ProductVersion ?? info.FileVersion) is not { } version)
                         return;
                     var name = info.ProductName ?? Path.GetFileNameWithoutExtension(path);
+                    if (string.IsNullOrWhiteSpace(name))
+                        name = Path.GetFileName(path);
                     var evidence = new[] { info.ProductVersion, info.FileVersion }.OfType<string>()
                         .Distinct(StringComparer.Ordinal).Select(item => new VersionEvidence(DiscoverySource.FileSystem, item)
                         { Location = path, IsFileVersion = item != info.ProductVersion }).ToArray();

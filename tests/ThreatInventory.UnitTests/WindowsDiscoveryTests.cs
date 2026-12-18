@@ -3,9 +3,13 @@ using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using ThreatInventory.Core;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Models;
+using ThreatInventory.Core.Secrets;
+using ThreatInventory.Core.State;
 using ThreatInventory.Platform.Windows;
 using Xunit;
 
@@ -239,6 +243,38 @@ public sealed class WindowsDiscoveryTests
     }
 
     [Fact]
+    public async Task VersionedBinaryWithBlankNameDoesNotInvalidatePersistedManifest()
+    {
+        var directory = Directory.CreateTempSubdirectory("threatinventory-");
+        try
+        {
+            var root = directory.FullName;
+            var unnamed = Path.Combine(root, " .exe");
+            var named = Path.Combine(root, "Editor.exe");
+            var files = new ScanFileSystemStub
+            {
+                Directories = [root],
+                Children = new() { [root] = [unnamed, named] }
+            };
+            var scanner = Scanner(files, new PeReaderStub(null));
+            var settings = new ThreatInventoryOptions { Discovery = new DiscoveryOptions { ScanRoots = [root] } };
+            var path = Path.Combine(root, "state.json");
+            var permissions = new FilePermissionEnforcer();
+            var coordinator = new DiscoveryCoordinator([], [scanner], new JsonStateStore(path, permissions),
+                Options.Create(settings), TimeProvider.System, NullLogger<DiscoveryCoordinator>.Instance);
+
+            Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+
+            var reloaded = await new JsonStateStore(path, permissions).LoadAsync();
+            Assert.NotNull(reloaded.DiscoveryManifest);
+            Assert.Equal(2, reloaded.DiscoveryManifest.Entries.Count);
+            Assert.Equal(" .exe", Assert.Single(reloaded.DiscoveryManifest.Entries, entry => entry.App.Id == unnamed)
+                .App.ProductName);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
     public async Task ScannerKeepsSeparateFingerprintsForCaseDistinctBinaries()
     {
         var root = Path.Combine(Path.GetTempPath(), "discovery");
@@ -353,13 +389,13 @@ public sealed class WindowsDiscoveryTests
         public Task<string?> GetWingetAsync(CancellationToken cancellationToken) => Task.FromResult(output);
     }
 
-    private sealed class PeReaderStub : IPeVersionInfoReader
+    private sealed class PeReaderStub(string? productName = "Editor") : IPeVersionInfoReader
     {
         public int ReadCap { get; private set; }
         public PeVersionInfo Read(Stream file, int maxBytes)
         {
             ReadCap = maxBytes;
-            return new("Editor", "Vendor", "1.2", "1.2.3");
+            return new(productName, "Vendor", "1.2", "1.2.3");
         }
     }
 
