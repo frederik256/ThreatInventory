@@ -110,6 +110,26 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         {
             var completed = clock.GetUtcNow();
             var previous = state.DiscoveryManifest ?? new ScanManifest();
+            var unreadablePaths = files?.UnreadablePaths ?? [];
+            string[] caseAmbiguousPaths = [];
+            if (OperatingSystem.IsWindows() && unreadablePaths.Count > 0)
+            {
+                var previousPaths = previous.Entries.Where(entry => entry.Source == DiscoverySource.FileSystem)
+                    .Select(entry => entry.KeyId).Concat(state.Apps.SelectMany(app => app.Evidence)
+                        .Where(evidence => evidence.Source == DiscoverySource.FileSystem)
+                        .Select(evidence => evidence.Location).OfType<string>())
+                    .Distinct(StringComparer.Ordinal).ToArray();
+                caseAmbiguousPaths = unreadablePaths.Where(unreadable => !previousPaths.Any(path =>
+                    Contains(unreadable, path, StringComparison.Ordinal))).ToArray();
+            }
+
+            bool FileWasNotCovered(string path) => files is null ||
+                unreadablePaths.Any(unreadable => Contains(unreadable, path, StringComparison.Ordinal)) ||
+                caseAmbiguousPaths.Any(unreadable => Contains(unreadable, path, StringComparison.OrdinalIgnoreCase));
+
+            bool IsCovered(ScanManifestEntry entry) => entry.Source == DiscoverySource.FileSystem
+                ? !FileWasNotCovered(entry.KeyId) : !unavailable.Contains(entry.Source);
+
             var manifest = previous.Reconcile(observed, IsCovered);
             var manifestSources = manifest.Entries.Select(entry => entry.Source).ToHashSet();
             var manifestPaths = manifest.Entries.Where(entry => entry.Source == DiscoverySource.FileSystem)
@@ -142,12 +162,6 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             var apps = MergeApps(manifest.Entries.Select(entry => entry.App).Concat(intact), state.Apps);
             return StateReconciler.ReconcileFullDiscovery(state, apps, completed) with { DiscoveryManifest = manifest };
         }
-
-        bool IsCovered(ScanManifestEntry entry) => entry.Source == DiscoverySource.FileSystem
-            ? !FileWasNotCovered(entry.KeyId) : !unavailable.Contains(entry.Source);
-
-        bool FileWasNotCovered(string path) => files is null ||
-            files.UnreadablePaths.Any(unreadable => Contains(unreadable, path));
     }
 
     private static InstalledApp[] MergeApps(IEnumerable<InstalledApp> apps, IReadOnlyList<InstalledApp> previous)
@@ -205,11 +219,11 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         return string.Join(' ', product.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
     }
 
-    private static bool Contains(string directory, string path)
+    private static bool Contains(string directory, string path, StringComparison comparison)
     {
         directory = Path.TrimEndingDirectorySeparator(directory);
-        return directory.Equals(path, StringComparison.Ordinal) || (path.Length > directory.Length &&
-            path.StartsWith(directory, StringComparison.Ordinal) && (Path.EndsInDirectorySeparator(directory) ||
+        return directory.Equals(path, comparison) || (path.Length > directory.Length &&
+            path.StartsWith(directory, comparison) && (Path.EndsInDirectorySeparator(directory) ||
                 path[directory.Length] == Path.DirectorySeparatorChar || path[directory.Length] == Path.AltDirectorySeparatorChar));
     }
 }

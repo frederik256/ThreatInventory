@@ -257,6 +257,39 @@ public sealed class DiscoveryCoordinatorTests
         Assert.Equal("Blocked Editor", Assert.Single(store.State.Apps).ProductName);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WindowsUnreadablePathWithDifferentCasingDoesNotConfirmRemoval(bool unreadableDirectory)
+    {
+        var directory = Path.GetDirectoryName(Executable)!;
+        var unreadable = unreadableDirectory
+            ? Path.Combine(Path.GetDirectoryName(directory)!, "EDITOR")
+            : Path.Combine(directory, "EDITOR.EXE");
+        var scanner = new Scanner
+        {
+            Snapshot = new([App(DiscoverySource.FileSystem, "Portable Editor", "1.0", Executable)], [])
+        };
+        var store = new StateStore();
+        var clock = new Clock();
+        var coordinator = Coordinator(new Collector(), scanner, store, clock);
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        var installed = Assert.Single(store.State.Apps);
+
+        scanner.Snapshot = new([], [unreadable]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        if (OperatingSystem.IsWindows())
+            Assert.Equal(installed.Id, Assert.Single(store.State.Apps).Id);
+        else
+            Assert.Empty(store.State.Apps);
+
+        scanner.Snapshot = new([], []);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Empty(store.State.Apps);
+    }
+
     [Fact]
     public async Task UnavailableAllUserMsixSnapshotDoesNotEraseOtherUsersApps()
     {
