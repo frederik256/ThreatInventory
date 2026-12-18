@@ -69,6 +69,24 @@ public sealed class NvdSyncTests : IDisposable
         Assert.Equal(2, fixture.Requests);
     }
 
+    [Theory]
+    [InlineData(682_468_607L, 2, "NVD annual feed did not match its metadata")]
+    [InlineData(2L * 1024 * 1024 * 1024 + 1, 1, "Invalid NVD annual feed metadata.")]
+    public async Task AnnualMetadataAllowsCurrentArchiveSizeButStillBoundsAndVerifiesTheArchive(
+        long declaredSize, int requests, string error)
+    {
+        var clock = new TestClock();
+        var fixture = new Fixture(null) { DeclaredArchiveSize = declaredSize };
+        var index = new NvdIndex(Path.Combine(_directory, "nvd.json"), new FilePermissionEnforcer());
+        using var http = new FeedHttpClient(new HttpClient(fixture), Options.Create(new ThreatInventoryOptions()), clock);
+        var sync = new NvdSync(http, new Secrets(null), index, clock, 2026);
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => sync.RefreshAsync(default));
+        Assert.StartsWith(error, exception.Message);
+        Assert.Equal(requests, fixture.Requests);
+        Assert.Null(await index.LoadAsync(default));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_directory))
@@ -106,6 +124,7 @@ public sealed class NvdSyncTests : IDisposable
         internal string Page = """{"startIndex":0,"totalResults":0,"vulnerabilities":[]}""";
         internal int Requests;
         internal bool CorruptHash;
+        internal long? DeclaredArchiveSize;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -129,7 +148,7 @@ public sealed class NvdSyncTests : IDisposable
                 if (url.AbsolutePath.EndsWith(".meta", StringComparison.Ordinal))
                 {
                     var hash = CorruptHash ? new byte[32] : SHA256.HashData(_archiveJson);
-                    content = new StringContent($"size:{_archiveJson.Length}\nsha256:{Convert.ToHexString(hash)}\n");
+                    content = new StringContent($"size:{DeclaredArchiveSize ?? _archiveJson.Length}\nsha256:{Convert.ToHexString(hash)}\n");
                 }
                 else
                 {

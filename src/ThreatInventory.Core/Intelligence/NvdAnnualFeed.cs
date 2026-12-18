@@ -6,7 +6,7 @@ namespace ThreatInventory.Core.Intelligence;
 
 internal static class NvdAnnualFeed
 {
-    internal const long MaxUncompressedBytes = 512L * 1024 * 1024;
+    internal const long MaxUncompressedBytes = 2L * 1024 * 1024 * 1024;
     private const int MaxRecordBytes = 4 * 1024 * 1024;
 
     internal static async Task ReadAsync(Stream compressed, long size, byte[] expectedHash,
