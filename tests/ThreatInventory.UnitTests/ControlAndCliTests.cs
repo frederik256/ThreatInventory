@@ -196,6 +196,25 @@ public sealed class ControlAndCliTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfigReportsNvdKeyPresenceWithoutEchoingItsValue(bool clear)
+    {
+        using var fixture = new Fixture();
+        const string key = "11111111-2222-3333-4444-555555555555";
+        var initial = JsonSerializer.SerializeToElement((await fixture.Send("config")).Data, Json);
+        Assert.False(initial.GetProperty("hasNvdApiKey").GetBoolean());
+
+        Assert.True((await fixture.Handler.HandleAsync(new("secret.set") { NvdApiKey = key })).Ok);
+        if (clear)
+            Assert.True((await fixture.Handler.HandleAsync(new("secret.set") { ClearNvdApiKey = true })).Ok);
+
+        var config = JsonSerializer.SerializeToElement((await fixture.Send("config")).Data, Json);
+        Assert.Equal(!clear, config.GetProperty("hasNvdApiKey").GetBoolean());
+        Assert.DoesNotContain(key, config.GetRawText());
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("too-short")]
     [InlineData("invalid-mcp-token-with-a-space here")]

@@ -243,7 +243,8 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
             Options = settings,
             Validation = new { Valid = validation.Succeeded, Errors = validation.Failures ?? [] },
             HasSmtpPassword = !string.IsNullOrEmpty(secrets.SmtpPassword),
-            HasMcpBearerToken = !string.IsNullOrEmpty(secrets.McpBearerToken)
+            HasMcpBearerToken = !string.IsNullOrEmpty(secrets.McpBearerToken),
+            HasNvdApiKey = !string.IsNullOrWhiteSpace(secrets.NvdApiKey)
         });
     }
 }
