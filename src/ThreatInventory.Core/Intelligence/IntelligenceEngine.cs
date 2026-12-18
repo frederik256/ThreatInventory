@@ -140,9 +140,24 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             .ToDictionary(group => group.Key, group => group.Select(entry => entry.release).Aggregate(PreferRelease));
         var kev = new HashSet<string>(results.SelectMany(result => result.KnownExploitedCves),
             StringComparer.OrdinalIgnoreCase);
+        var currentReleases = new HashSet<string>(StringComparer.Ordinal);
+        var outdated = new List<Finding>();
+        foreach (var app in evaluations)
+        {
+            var product = ProductIdentity.Key(app);
+            var release = releases.GetValueOrDefault((product, app.Id, ProductIdentity.VersionKey(app.InstalledVersion))) ??
+                releases.GetValueOrDefault((product, null, null));
+            if (release is null || ProductIdentity.CompareVersions(app.InstalledVersion, release.Version) is not { } comparison)
+                continue;
+            var affectedVersion = AffectedVersion(app);
+            if (comparison < 0)
+                outdated.Add(Outdated(app, release, affectedVersion));
+            else
+                currentReleases.Add(FeedData.FindingKey(app.Id, FindingType.Outdated, affectedVersion: affectedVersion));
+        }
         await store.UpdateAsync(current => Reconcile(current, now, previous, kev,
-            matches.Concat(evaluations.Select(app => Outdated(app, releases, AffectedVersion(app))).OfType<Finding>()), cache,
-            completed, incompleteApps, releaseFeeds == completedReleaseFeeds, releaseFeeds > 0), cancellationToken).ConfigureAwait(false);
+            matches.Concat(outdated), cache, completed, incompleteApps, currentReleases,
+            releaseFeeds == completedReleaseFeeds), cancellationToken).ConfigureAwait(false);
         run?.CompletePhase(2);
 
         async Task<(IIntelligenceFeed Feed, IntelligenceFeedResult? Refreshed, IEnumerable<ProductCatalog.Product> Products)>
@@ -193,7 +208,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         Dictionary<string, InstalledApp> previous, HashSet<string> kev, IEnumerable<Finding> matches,
         Dictionary<string, FeedCacheEntry> cache,
         HashSet<string> completed, Dictionary<string, HashSet<string>> incompleteApps,
-        bool releasesComplete, bool hasReleaseFeeds)
+        HashSet<string> currentReleases, bool releasesComplete)
     {
         var evaluated = current.Apps.Where(app => previous.TryGetValue(app.Id, out var scanned) &&
                 ProductIdentity.RawKey(app) == ProductIdentity.RawKey(scanned) &&
@@ -217,7 +232,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                 var canResolve = prior.Id.StartsWith("intel:", StringComparison.Ordinal)
                     && evaluated.ContainsKey(prior.AppId) && prior.Freshness is { } freshness
                     && (prior.Type == FindingType.Outdated
-                        ? hasReleaseFeeds && releasesComplete
+                        ? currentReleases.Contains(prior.Id) && releasesComplete
                         : completed.Contains(freshness.FeedName) ||
                           (incompleteApps.TryGetValue(freshness.FeedName, out var ids) && !ids.Contains(prior.AppId)));
                 findings.Add(prior.Id, canResolve && prior.Status != FindingStatus.Resolved
@@ -262,14 +277,8 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         };
     }
 
-    private static Finding? Outdated(InstalledApp app,
-        IReadOnlyDictionary<(string Product, string? AppId, string? Version), ProductRelease> releases, string? affectedVersion)
+    private static Finding Outdated(InstalledApp app, ProductRelease release, string? affectedVersion)
     {
-        var product = ProductIdentity.Key(app);
-        var release = releases.GetValueOrDefault((product, app.Id, ProductIdentity.VersionKey(app.InstalledVersion))) ??
-            releases.GetValueOrDefault((product, null, null));
-        if (release is null || !(ProductIdentity.CompareVersions(app.InstalledVersion, release.Version) < 0))
-            return null;
         return new(FeedData.FindingKey(app.Id, FindingType.Outdated, affectedVersion: affectedVersion),
             app.Id, FindingType.Outdated, FindingSeverity.Low)
         {

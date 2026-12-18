@@ -194,6 +194,40 @@ public sealed class ProductCatalogTests
     }
 
     [Fact]
+    public async Task KeepsOutdatedSnoozeWhenVendorListNoLongerContainsAnAliasedProduct()
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        var response = """{"releases":[{"version":"131.0"}]}""";
+        using var http = new FeedHttpClient(new HttpClient(new Handler(_ =>
+            new(HttpStatusCode.OK) { Content = new StringContent(response) })), settings, time);
+        var catalog = new ProductCatalog(http, settings, time, NullLogger<ProductCatalog>.Instance);
+        var store = new Store
+        {
+            State = new()
+            {
+                Apps = [new("browser", "Google Chrome Browser", "130.0") { Vendor = "Google" }],
+                FeedCache = [new(ProductCatalog.FeedName, time.GetUtcNow())
+                {
+                    SourceUrl = settings.Value.Intelligence.WingetCatalogUrl,
+                    Payload = """[{"Id":"Google.Chrome","Name":"Google Chrome Browser","Publisher":"Google"}]"""u8.ToArray()
+                }]
+            }
+        };
+        var engine = new IntelligenceEngine(store, [new ChromeReleaseFeed(http, settings)], time,
+            NullLogger<IntelligenceEngine>.Instance, catalog);
+        await engine.RunAsync();
+        var finding = Assert.Single(store.State.Findings);
+        store.State = store.State with { Snoozes = [new(finding.Id, time.GetUtcNow().AddDays(1), "waiting")] };
+        response = """{"releases":[]}""";
+
+        await engine.RunAsync();
+
+        Assert.Equal(FindingStatus.Snoozed, Assert.Single(store.State.Findings).Status);
+        Assert.Equal(finding.Id, Assert.Single(store.State.Snoozes).FindingId);
+    }
+
+    [Fact]
     public async Task WingetAliasesBridgeToCachedLifecycleProductsAndOfflineFallback()
     {
         var settings = Options.Create(new ThreatInventoryOptions());
