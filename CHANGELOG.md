@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.4.0]
+
+2026-12-18
+
+### Changed
+
+- Discovery groups binaries under their parent applications by install location
+  without folding bundled third-party binaries into the host app. Update and
+  vulnerability checks evaluate each distinct version recorded for an app and
+  report findings separately for each affected version.
+  ([#19](https://github.com/frederik256/ThreatInventory/pull/19))
+- Application matching uses endoflife.date and a cached WinGet catalog
+  (`Intelligence:WingetCatalogUrl`). Publisher and Authenticode signer details
+  help distinguish products; fuzzy matches for generic names require matching
+  vendor evidence.
+  ([#19](https://github.com/frederik256/ThreatInventory/pull/19))
+- Windows filesystem scans skip known Registry and MSIX install folders and
+  probe top-level executables first in other folders. Once a binary identifies
+  an app, the scanner tracks that binary in the manifest and skips the subtree;
+  configured scan roots are still traversed. Changes confined to other files in
+  pruned folders are no longer tracked.
+  ([#20](https://github.com/frederik256/ThreatInventory/pull/20))
+
 ## [0.3.0]
 
 ### Changed
@@ -18,4 +41,5 @@
   next scan. Release archives still ship SHA-256 checksums.
   ([#17](https://github.com/frederik256/ThreatInventory/pull/17))
 
+[0.4.0]: https://github.com/frederik256/ThreatInventory/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/frederik256/ThreatInventory/compare/v0.2.1...v0.3.0
