@@ -52,9 +52,11 @@ public sealed class McpUpdateToolsTests
     [InlineData("1.2.3+{0}", false)]
     [InlineData("1.2.3-preview.{0}.example.com", false)]
     [InlineData("1.2.3-corp.example.local", false)]
-    [InlineData("1.2.3+192.0.2.1", false)]
+    [InlineData("1.2.3+192.0.2.1", true)]
     [InlineData("1.2.3+C:\\private", false)]
     [InlineData("1.2.3-beta+build.4", true)]
+    [InlineData("1.0.0.0", true)]
+    [InlineData("10.0.19041.1", true)]
     public async Task ListUpdatesRedactsPrivateVersionMetadata(string label, bool isPublic)
     {
         var version = string.Format(CultureInfo.InvariantCulture, label, Environment.MachineName);

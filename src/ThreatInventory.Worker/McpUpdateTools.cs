@@ -128,13 +128,20 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
 
     private static string? PublicProduct(string name)
     {
-        if (name.Length > 128 || ProductLabelPattern().Matches(name).Any(match => IsPrivateLabel(match.Value)) ||
+        if (name.Length > 128 || ProductLabelPattern().Matches(name).Any(match => IsPrivateProductLabel(match.Value)) ||
             !ProductPattern().IsMatch(name))
             return null;
         return string.Join(' ', name.Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
-    private static bool IsPrivateLabel(string word)
+    private static bool IsPrivateProductLabel(string word)
+    {
+        var label = word.Trim('.');
+        return IsPrivateHostLabel(label) ||
+            (label.Count(character => character == '.') == 3 && IPAddress.TryParse(label, out _));
+    }
+
+    private static bool IsPrivateHostLabel(string word)
     {
         var label = word.Trim('.');
         var machine = Environment.MachineName;
@@ -142,8 +149,7 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
             label.StartsWith(machine + ".", StringComparison.OrdinalIgnoreCase) ||
             label.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase))
             return true;
-        return (label.Count(character => character == '.') == 3 && IPAddress.TryParse(label, out _)) ||
-            IsWithinDomain(label, "localhost") || IsWithinDomain(label, "local") ||
+        return IsWithinDomain(label, "localhost") || IsWithinDomain(label, "local") ||
             IsWithinDomain(label, "internal") || IsWithinDomain(label, "home.arpa") ||
             (LocalDomain.Length != 0 && IsWithinDomain(label, LocalDomain));
     }
@@ -164,10 +170,10 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
 
     private static bool IsPrivateVersionLabel(string label)
     {
-        if (IsPrivateLabel(label))
+        if (IsPrivateHostLabel(label))
             return true;
         for (var index = 0; index < label.Length - 1; index++)
-            if (label[index] is '.' or '-' && IsPrivateLabel(label[(index + 1)..]))
+            if (label[index] is '.' or '-' && IsPrivateHostLabel(label[(index + 1)..]))
                 return true;
         return false;
     }
