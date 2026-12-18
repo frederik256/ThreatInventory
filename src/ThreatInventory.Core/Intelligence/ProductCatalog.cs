@@ -107,13 +107,16 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
     {
         private readonly ILookup<string, Candidate> _exact;
         private readonly ILookup<string, Candidate> _tokens;
+        private readonly ILookup<string, string[]> _uncoveredPublishers;
 
         internal Lookup(IEnumerable<Product> products, IEnumerable<WingetPackage> winget)
         {
-            var targets = products.Concat([
-                    new("chrome", ["Google Chrome"], "Google"),
-                    new("firefox", ["Mozilla Firefox"], "Mozilla"),
-                    new("firefox-esr", ["Mozilla Firefox ESR"], "Mozilla")])
+            var targets = products.Select(product => product.Key switch
+                {
+                    "chrome" => product with { Publisher = product.Publisher ?? "Google" },
+                    "firefox" or "firefox-esr" => product with { Publisher = product.Publisher ?? "Mozilla" },
+                    _ => product
+                })
                 .GroupBy(product => product.Key).Where(group => group.Key.Length > 0)
                 .ToDictionary(group => group.Key, group =>
                     (Names: group.SelectMany(product => product.Names).Append(group.Key)
@@ -123,6 +126,7 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
             var byName = targets.SelectMany(target => target.Value.Names.Select(name => (Name: name, Key: target.Key)))
                 .ToLookup(target => target.Name, target => target.Key, StringComparer.Ordinal);
             var aliases = new List<Candidate>();
+            var uncovered = new List<(string Name, string[] Publishers)>();
             var enriched = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
             foreach (var package in winget.GroupBy(package => package.Id, StringComparer.OrdinalIgnoreCase))
             {
@@ -133,22 +137,24 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
                 var packageKey = ProductIdentity.CanonicalName(package.Key);
                 var keys = names.Append(packageKey).SelectMany(name => byName[name]).Distinct().ToArray();
                 var key = keys is [var targetKey] ? targetKey : packageKey;
-                if (targets.TryGetValue(key, out var target))
+                if (!targets.TryGetValue(key, out var target))
                 {
-                    var leaf = FuzzyProductMatcher.Name(package.Key[(package.Key.IndexOf('.') + 1)..]);
-                    if ((target.Publishers.Length > 0 && publishers.Length > 0 &&
-                         !target.Publishers.Any(publishers.Contains)) ||
-                        (FuzzyProductMatcher.IsGeneric(key) && target.Publishers.Length == 0 && leaf != key))
-                        continue;
-                    if (target.Publishers.Length == 0 && publishers.Length > 0)
-                    {
-                        if (!enriched.TryGetValue(key, out var pool))
-                            enriched[key] = pool = new(StringComparer.Ordinal);
-                        pool.UnionWith(publishers);
-                    }
-                    else if (target.Publishers.Length > 0)
-                        publishers = target.Publishers;
+                    uncovered.AddRange(names.Append(packageKey).Select(name => (name, publishers)));
+                    continue;
                 }
+                var leaf = FuzzyProductMatcher.Name(package.Key[(package.Key.IndexOf('.') + 1)..]);
+                if ((target.Publishers.Length > 0 && publishers.Length > 0 &&
+                     !target.Publishers.Any(publishers.Contains)) ||
+                    (FuzzyProductMatcher.IsGeneric(key) && target.Publishers.Length == 0 && leaf != key))
+                    continue;
+                if (target.Publishers.Length == 0 && publishers.Length > 0)
+                {
+                    if (!enriched.TryGetValue(key, out var pool))
+                        enriched[key] = pool = new(StringComparer.Ordinal);
+                    pool.UnionWith(publishers);
+                }
+                else if (target.Publishers.Length > 0)
+                    publishers = target.Publishers;
                 aliases.AddRange(names.Append(packageKey).Select(name => new Candidate(key, name, publishers)));
             }
             aliases.AddRange(targets.SelectMany(target => target.Value.Names.Select(name =>
@@ -158,6 +164,7 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
                 enriched.TryGetValue(candidate.Key, out var publishers)
                     ? candidate with { Publishers = publishers.ToArray() } : candidate).ToArray();
             _exact = candidates.ToLookup(candidate => candidate.Name, StringComparer.Ordinal);
+            _uncoveredPublishers = uncovered.ToLookup(entry => entry.Name, entry => entry.Publishers, StringComparer.Ordinal);
             _tokens = candidates.SelectMany(candidate => candidate.Name.Split('-').Distinct()
                     .Select(token => (Token: token, Candidate: candidate)))
                 .ToLookup(entry => entry.Token, entry => entry.Candidate, StringComparer.Ordinal);
@@ -169,6 +176,9 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
             if (name.Length == 0)
                 return null;
             var exact = _exact[name].ToArray();
+            if (exact.Length == 0 && _uncoveredPublishers[name].Any(publishers =>
+                FuzzyProductMatcher.PublisherScore(app, publishers) >= 0))
+                return name;
             var candidates = exact.Length > 0 ? exact : name.Split('-').SelectMany(token => _tokens[token]).Distinct();
             var matches = candidates.Select(candidate =>
                     (Candidate: candidate, Similarity: FuzzyProductMatcher.Similarity(name, candidate.Name),

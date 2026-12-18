@@ -21,17 +21,15 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
 
         var cache = original.FeedCache.ToDictionary(item => item.FeedName, StringComparer.Ordinal);
         var results = new List<IntelligenceFeedResult>();
+        var withdrawnTargets = new HashSet<string>(StringComparer.Ordinal);
+        var queried = new HashSet<string>(StringComparer.Ordinal);
         var completed = new HashSet<string>(StringComparer.Ordinal);
         var incompleteApps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var releaseFeeds = 0;
-        var completedReleaseFeeds = 0;
         var configuredFeeds = feeds.ToArray();
         run?.StartPhase(1, configuredFeeds.Length);
         var winget = catalog?.RefreshAsync(cache.GetValueOrDefault(ProductCatalog.FeedName), cancellationToken);
-        var eol = configuredFeeds.OfType<EndOfLifeFeed>().SingleOrDefault();
-        (FeedCacheEntry? Snapshot, ProductCatalog.Product[] Products)? eolSnapshot =
-            eol is null ? null : await RefreshEndOfLifeAsync(eol).ConfigureAwait(false);
-        var products = eolSnapshot?.Products ?? [];
+        var bulkFeeds = await Task.WhenAll(configuredFeeds.Select(RefreshBulkAsync)).ConfigureAwait(false);
+        var products = bulkFeeds.SelectMany(bulk => bulk.Products);
         ProductCatalog.WingetPackage[] packages = [];
         if (winget is not null)
         {
@@ -41,10 +39,11 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                 cache[ProductCatalog.FeedName] = snapshot;
         }
         var lookup = catalog?.Build(products, packages) ?? new ProductCatalog.Lookup(products, packages);
-        var evaluations = original.Apps.SelectMany(app => ProductIdentity.Versions(app)
+        var resolvedVersions = original.Apps.SelectMany(app => ProductIdentity.Versions(app)
                 .Select(version => app with { InstalledVersion = version })
                 .Select(version => version with { IntelligenceProductKey = lookup.Resolve(version) ?? "" }))
-            .Where(version => ProductIdentity.Key(version).Length > 0).ToArray();
+            .ToArray();
+        var evaluations = resolvedVersions.Where(version => ProductIdentity.Key(version).Length > 0).ToArray();
         var groups = new Dictionary<string, InstalledApp[]>(StringComparer.Ordinal);
         var batch = new List<InstalledApp>();
         var originalIds = original.Apps.Select(app => app.Id).ToHashSet(StringComparer.Ordinal);
@@ -63,32 +62,40 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             batch.Add(first with { Id = id });
         }
 
-        foreach (var feed in configuredFeeds)
+        foreach (var (feed, refreshed, _) in bulkFeeds)
         {
-            var suppliesReleases = feed is IVendorReleaseFeed or EndOfLifeFeed;
-            if (suppliesReleases)
-                releaseFeeds++;
             try
             {
                 IntelligenceFeedResult result;
                 if (feed is EndOfLifeFeed lifecycle)
                 {
-                    if (eolSnapshot?.Snapshot is not { } refreshed)
+                    if (refreshed?.Cache is not { } lifecycleSnapshot)
                         continue;
-                    result = lifecycle.QueryResolved(batch, refreshed);
+                    var withdrawn = new HashSet<string>(StringComparer.Ordinal);
+                    result = lifecycle.QueryResolved(batch, lifecycleSnapshot, withdrawn);
+                    withdrawnTargets.UnionWith(withdrawn);
+                }
+                else if (feed is VendorReleaseFeed vendor)
+                {
+                    if (refreshed is null)
+                        continue;
+                    result = vendor.QueryResolved(batch, refreshed);
+                }
+                else if (feed is KevFeed)
+                {
+                    if (refreshed is null)
+                        continue;
+                    result = refreshed;
                 }
                 else
                     result = await feed.QueryAsync(batch, cache.GetValueOrDefault(feed.Name), cancellationToken)
                         .ConfigureAwait(false);
                 results.Add(result);
+                queried.Add(feed.Name);
                 if (result.Cache is { } snapshot)
                     cache[feed.Name] = snapshot;
                 if (result.IsComplete)
-                {
                     completed.Add(feed.Name);
-                    if (suppliesReleases)
-                        completedReleaseFeeds++;
-                }
                 else if (result.IncompleteAppIds is { } ids)
                 {
                     incompleteApps[feed.Name] = ids.Where(groups.ContainsKey)
@@ -109,6 +116,38 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         string? AffectedVersion(InstalledApp evaluated) =>
             ProductIdentity.VersionKey(evaluated.InstalledVersion) ==
             ProductIdentity.VersionKey(previous[evaluated.Id].InstalledVersion) ? null : evaluated.InstalledVersion;
+        string ReleaseFindingId(InstalledApp app) =>
+            FeedData.FindingKey(app.Id, FindingType.Outdated, affectedVersion: AffectedVersion(app));
+        var resolvedProducts = resolvedVersions.ToDictionary(ReleaseFindingId, ProductIdentity.Key);
+        var currentCoverage = bulkFeeds.Where(bulk => completed.Contains(bulk.Feed.Name))
+            .SelectMany(bulk => bulk.Products.Select(product => (Feed: bulk.Feed.Name, Product: product.Key)))
+            .ToLookup(item => item.Product, item => item.Feed, StringComparer.Ordinal);
+
+        var failedReleaseFeeds = new HashSet<string>(StringComparer.Ordinal);
+        var incompleteReleases = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (feed, refreshed, feedProducts) in bulkFeeds)
+        {
+            if (feed is not (IVendorReleaseFeed or EndOfLifeFeed) || completed.Contains(feed.Name))
+                continue;
+            if (!queried.Contains(feed.Name))
+                failedReleaseFeeds.Add(feed.Name);
+            if (feed is VendorReleaseFeed vendor)
+            {
+                var missing = vendor.SupportedProducts.Except(refreshed?.Releases.Select(release => release.Product) ?? [])
+                    .ToHashSet(StringComparer.Ordinal);
+                if (missing.Count == 0)
+                    continue;
+                var coverage = new ProductCatalog.Lookup(products.Concat(VendorProducts(missing)), packages);
+                incompleteReleases.UnionWith(evaluations.Where(app => coverage.Resolve(app) is { } key &&
+                    missing.Contains(key)).Select(ReleaseFindingId));
+            }
+            else if (feed is EndOfLifeFeed)
+            {
+                var covered = feedProducts.Select(product => product.Key).ToHashSet(StringComparer.Ordinal);
+                incompleteReleases.UnionWith(evaluations.Where(app => covered.Contains(ProductIdentity.Key(app)))
+                    .Select(ReleaseFindingId));
+            }
+        }
 
         var matches = results.SelectMany(result => result.Findings).Where(finding => groups.ContainsKey(finding.AppId))
             .SelectMany(finding => groups[finding.AppId].Select(app =>
@@ -130,26 +169,75 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             .ToDictionary(group => group.Key, group => group.Select(entry => entry.release).Aggregate(PreferRelease));
         var kev = new HashSet<string>(results.SelectMany(result => result.KnownExploitedCves),
             StringComparer.OrdinalIgnoreCase);
+        var currentReleases = new HashSet<string>(StringComparer.Ordinal);
+        var outdatedPrimaryApps = new HashSet<string>(StringComparer.Ordinal);
+        var withdrawnReleases = withdrawnTargets.SelectMany(id => groups[id]).Select(ReleaseFindingId)
+            .ToHashSet(StringComparer.Ordinal);
+        var outdated = new List<Finding>();
+        foreach (var app in evaluations)
+        {
+            var product = ProductIdentity.Key(app);
+            var release = releases.GetValueOrDefault((product, app.Id, ProductIdentity.VersionKey(app.InstalledVersion))) ??
+                releases.GetValueOrDefault((product, null, null));
+            if (release is not null)
+                withdrawnReleases.Remove(ReleaseFindingId(app));
+            if (release is null || ProductIdentity.CompareVersions(app.InstalledVersion, release.Version) is not { } comparison)
+                continue;
+            var affectedVersion = AffectedVersion(app);
+            if (comparison < 0)
+            {
+                outdated.Add(Outdated(app, release, affectedVersion));
+                if (affectedVersion is null)
+                    outdatedPrimaryApps.Add(app.Id);
+            }
+            else
+                currentReleases.Add(ReleaseFindingId(app));
+        }
         await store.UpdateAsync(current => Reconcile(current, now, previous, kev,
-            matches.Concat(evaluations.Select(app => Outdated(app, releases, AffectedVersion(app))).OfType<Finding>()), cache,
-            completed, incompleteApps, releaseFeeds == completedReleaseFeeds, releaseFeeds > 0), cancellationToken).ConfigureAwait(false);
+            matches.Concat(outdated), cache, completed, incompleteApps, currentReleases,
+            failedReleaseFeeds, incompleteReleases, withdrawnReleases, outdatedPrimaryApps, resolvedProducts, currentCoverage),
+            cancellationToken).ConfigureAwait(false);
         run?.CompletePhase(2);
 
-        async Task<(FeedCacheEntry? Snapshot, ProductCatalog.Product[] Products)> RefreshEndOfLifeAsync(EndOfLifeFeed feed)
+        async Task<(IIntelligenceFeed Feed, IntelligenceFeedResult? Refreshed, IEnumerable<ProductCatalog.Product> Products)>
+            RefreshBulkAsync(IIntelligenceFeed feed)
         {
             var previousSnapshot = cache.GetValueOrDefault(feed.Name);
             try
             {
-                var snapshot = await feed.RefreshAsync(previousSnapshot, cancellationToken).ConfigureAwait(false);
-                return (snapshot, EndOfLifeFeed.CatalogProducts(snapshot));
+                if (feed is EndOfLifeFeed lifecycle)
+                {
+                    var snapshot = await lifecycle.RefreshAsync(previousSnapshot, cancellationToken).ConfigureAwait(false);
+                    return (feed, new([], snapshot), EndOfLifeFeed.CatalogProducts(snapshot));
+                }
+                if (feed is VendorReleaseFeed vendor)
+                {
+                    var result = await vendor.RefreshAsync(previousSnapshot, cancellationToken).ConfigureAwait(false);
+                    return (feed, result, VendorProducts(result.Releases.Select(release => release.Product)));
+                }
+                if (feed is KevFeed kevFeed)
+                    return (feed, await kevFeed.RefreshAsync(previousSnapshot, cancellationToken).ConfigureAwait(false), []);
+                return (feed, null, []);
             }
             catch (Exception exception) when (RefreshFailed(exception, cancellationToken))
             {
                 logger.LogWarning("Intelligence feed {Feed} could not be refreshed.", feed.Name);
-                try { return (null, feed.CachedProducts(previousSnapshot).ToArray()); }
-                catch (Exception fallback) when (RefreshFailed(fallback, cancellationToken)) { return (null, []); }
+                try
+                {
+                    return (feed, null, feed switch
+                    {
+                        EndOfLifeFeed lifecycle => lifecycle.CachedProducts(previousSnapshot),
+                        VendorReleaseFeed vendor =>
+                            VendorProducts(vendor.CachedReleases(previousSnapshot).Select(release => release.Product)),
+                        _ => []
+                    });
+                }
+                catch (Exception fallback) when (RefreshFailed(fallback, cancellationToken)) { return (feed, null, []); }
             }
         }
+
+        static IEnumerable<ProductCatalog.Product> VendorProducts(IEnumerable<string> keys) =>
+            keys.Select(key => new ProductCatalog.Product(key, []));
     }
 
     private static bool RefreshFailed(Exception exception, CancellationToken cancellationToken) =>
@@ -160,7 +248,9 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         Dictionary<string, InstalledApp> previous, HashSet<string> kev, IEnumerable<Finding> matches,
         Dictionary<string, FeedCacheEntry> cache,
         HashSet<string> completed, Dictionary<string, HashSet<string>> incompleteApps,
-        bool releasesComplete, bool hasReleaseFeeds)
+        HashSet<string> currentReleases, HashSet<string> failedReleaseFeeds, HashSet<string> incompleteReleases,
+        HashSet<string> withdrawnReleases, HashSet<string> outdatedPrimaryApps,
+        Dictionary<string, string> resolvedProducts, ILookup<string, string> currentCoverage)
     {
         var evaluated = current.Apps.Where(app => previous.TryGetValue(app.Id, out var scanned) &&
                 ProductIdentity.RawKey(app) == ProductIdentity.RawKey(scanned) &&
@@ -179,19 +269,30 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
 
         foreach (var prior in existing.Values)
         {
+            var releaseIncomplete = incompleteReleases.Contains(prior.Id) ||
+                (prior.Freshness is { } source && failedReleaseFeeds.Contains(source.FeedName));
             if (!findings.TryGetValue(prior.Id, out var replacement))
             {
+                var primaryId = FeedData.FindingKey(prior.AppId, FindingType.Outdated);
+                var primaryAssessed = outdatedPrimaryApps.Contains(prior.AppId) ||
+                    (!releaseIncomplete && !incompleteReleases.Contains(primaryId) && currentReleases.Contains(primaryId));
                 var canResolve = prior.Id.StartsWith("intel:", StringComparison.Ordinal)
-                    && evaluated.ContainsKey(prior.AppId) && prior.Freshness is { } freshness
+                    && evaluated.TryGetValue(prior.AppId, out var app) && prior.Freshness is { } freshness
                     && (prior.Type == FindingType.Outdated
-                        ? hasReleaseFeeds && releasesComplete
+                        ? IsSupersededVersion(prior, app, primaryAssessed) ||
+                          (completed.Contains(freshness.FeedName) && prior.MatchedProductKey is { } previousProduct &&
+                              resolvedProducts.TryGetValue(prior.Id, out var product) && product != previousProduct &&
+                              (currentCoverage.Contains(product) || currentCoverage[previousProduct].Contains(freshness.FeedName))) ||
+                          (!releaseIncomplete && (currentReleases.Contains(prior.Id) ||
+                              (freshness.FeedName == EndOfLifeFeed.FeedName && withdrawnReleases.Contains(prior.Id))))
                         : completed.Contains(freshness.FeedName) ||
                           (incompleteApps.TryGetValue(freshness.FeedName, out var ids) && !ids.Contains(prior.AppId)));
                 findings.Add(prior.Id, canResolve && prior.Status != FindingStatus.Resolved
                     ? prior with { Status = FindingStatus.Resolved, ResolvedAtUtc = now }
                     : prior);
             }
-            else if (prior.Type == FindingType.Outdated && !releasesComplete &&
+            else if (prior.Type == FindingType.Outdated && releaseIncomplete &&
+                     (prior.MatchedProductKey is null || prior.MatchedProductKey == replacement.MatchedProductKey) &&
                      prior.Status != FindingStatus.Resolved && prior.Freshness?.PublishedAtUtc is { } previousDate &&
                      replacement.Freshness?.PublishedAtUtc is { } newDate && previousDate > newDate)
             {
@@ -229,18 +330,19 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         };
     }
 
-    private static Finding? Outdated(InstalledApp app,
-        IReadOnlyDictionary<(string Product, string? AppId, string? Version), ProductRelease> releases, string? affectedVersion)
+    private static bool IsSupersededVersion(Finding finding, InstalledApp app, bool primaryAssessed) =>
+        finding.AffectedVersion is { } version &&
+        ((primaryAssessed && ProductIdentity.VersionKey(app.InstalledVersion) == ProductIdentity.VersionKey(version)) ||
+         !ProductIdentity.Versions(app).Select(ProductIdentity.VersionKey)
+             .Contains(ProductIdentity.VersionKey(version), StringComparer.Ordinal));
+
+    private static Finding Outdated(InstalledApp app, ProductRelease release, string? affectedVersion)
     {
-        var product = ProductIdentity.Key(app);
-        var release = releases.GetValueOrDefault((product, app.Id, ProductIdentity.VersionKey(app.InstalledVersion))) ??
-            releases.GetValueOrDefault((product, null, null));
-        if (release is null || !(ProductIdentity.CompareVersions(app.InstalledVersion, release.Version) < 0))
-            return null;
         return new(FeedData.FindingKey(app.Id, FindingType.Outdated, affectedVersion: affectedVersion),
             app.Id, FindingType.Outdated, FindingSeverity.Low)
         {
             AffectedVersion = affectedVersion,
+            MatchedProductKey = release.Product,
             RecommendedVersion = release.Version,
             AdvisoryUrl = release.AdvisoryUrl,
             Freshness = release.Freshness

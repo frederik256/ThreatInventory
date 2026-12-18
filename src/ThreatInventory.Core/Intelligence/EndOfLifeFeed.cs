@@ -33,14 +33,23 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
     internal static ProductCatalog.Product[] CatalogProducts(FeedCacheEntry snapshot)
     {
         using var document = FeedHttpClient.Parse(snapshot);
-        return document.RootElement.RequiredArray("result").Where(product => product.Text("name") is not null)
-            .Select(product => new ProductCatalog.Product(ProductIdentity.CanonicalName(product.Text("name")!),
-                product.Array("aliases").Where(alias => alias.ValueKind == JsonValueKind.String)
-                    .Select(alias => alias.GetString()!).Append(product.Text("label") ?? "").ToArray(),
-                product.Text("publisher"))).ToArray();
+        var products = new List<ProductCatalog.Product>();
+        foreach (var product in document.RootElement.RequiredArray("result"))
+        {
+            if (product.Text("name") is not { } name)
+                continue;
+            var key = ProductIdentity.CanonicalName(name);
+            var publisher = product.Text("publisher");
+            products.Add(new(key, product.Array("aliases").Where(alias => alias.ValueKind == JsonValueKind.String)
+                .Select(alias => alias.GetString()!).Append(product.Text("label") ?? "").ToArray(), publisher));
+            if (key == "firefox" && product.Array("releases").Any(cycle => cycle.True("isLts")))
+                products.Add(new("firefox-esr", [], publisher));
+        }
+        return products.ToArray();
     }
 
-    internal IntelligenceFeedResult QueryResolved(IReadOnlyList<InstalledApp> apps, FeedCacheEntry snapshot)
+    internal IntelligenceFeedResult QueryResolved(IReadOnlyList<InstalledApp> apps, FeedCacheEntry snapshot,
+        ISet<string>? withdrawnTargets = null)
     {
         using var document = FeedHttpClient.Parse(snapshot);
         var products = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -55,6 +64,7 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
         var releases = new List<ProductRelease>();
         var today = timeProvider.GetUtcNow().UtcDateTime.Date;
         var warning = today.AddDays(options.Value.Intelligence.EndOfLifeWarningDays);
+        bool CycleEnded(JsonElement cycle) => cycle.True("isEol") || cycle.Date("eolFrom")?.UtcDateTime.Date <= today;
         foreach (var group in apps.GroupBy(ProductIdentity.Key))
         {
             if (!products.TryGetValue(group.Key == "firefox-esr" ? "firefox" : group.Key, out var product))
@@ -63,13 +73,16 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                 .Where(cycle => cycle.Text("name") is not null &&
                     (group.Key != "firefox-esr" || cycle.True("isLts"))).ToArray();
             var link = product.TryGetProperty("links", out var links) ? FeedData.PublicLink(links.Text("html")) : null;
-            var latestCycle = cycles.FirstOrDefault(cycle => !cycle.True("isEol") && LatestVersion(cycle) is not null
+            var latestCycle = cycles.FirstOrDefault(cycle => !CycleEnded(cycle) && LatestVersion(cycle) is not null
                 && (group.Key is not ("firefox" or "jenkins") || !cycle.True("isLts")));
+            var allCyclesEnded = cycles.Length > 0 && cycles.All(CycleEnded);
             if (group.Key != "jenkins" && LatestVersion(latestCycle) is { } version)
                 releases.Add(new(group.Key, version, snapshot.Freshness(LatestDate(latestCycle)), false, link));
 
             foreach (var app in group)
             {
+                if (allCyclesEnded)
+                    withdrawnTargets?.Add(app.Id);
                 var installedVersion = ProductIdentity.VersionKey(app.InstalledVersion);
                 var cycle = cycles.Select(candidate => (Cycle: candidate,
                         Specificity: CycleSpecificity(installedVersion, candidate.Text("name")!)))
@@ -97,8 +110,7 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                         });
                     if (cycle.True("isLts"))
                         recommendedCycle = cycles.FirstOrDefault(candidate => candidate.True("isLts") &&
-                            !candidate.True("isEol") && !(candidate.Date("eolFrom")?.UtcDateTime.Date <= today) &&
-                            LatestVersion(candidate) is not null);
+                            !CycleEnded(candidate) && LatestVersion(candidate) is not null);
                 }
                 if (!ended && !(eol <= warning))
                     continue;

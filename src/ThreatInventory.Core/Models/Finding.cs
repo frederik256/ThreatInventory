@@ -35,6 +35,7 @@ public sealed record Finding(string Id, string AppId, FindingType Type, FindingS
     public bool RequiresManualUpdate { get; init; }
     public string? AffectedVersion { get; init; }
     public string? RecommendedVersion { get; init; }
+    public string? MatchedProductKey { get; init; }
     public Uri? AdvisoryUrl { get; init; }
     public FeedFreshness? Freshness { get; init; }
     public DateTimeOffset? ResolvedAtUtc { get; init; }

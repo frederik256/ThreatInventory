@@ -111,6 +111,246 @@ public sealed class ProductCatalogTests
     }
 
     [Fact]
+    public async Task QueriesBulkFeedsBeforeOsvAndFuzzyMatchesOnlyCoveredProducts()
+    {
+        var settings = Options.Create(new ThreatInventoryOptions
+        {
+            Intelligence = new()
+            {
+                OsvPackages = { ["Acme Delta Archive Sync Utility"] = new() { Ecosystem = "npm", Name = "acme-sync" } }
+            }
+        });
+        var time = new Clock();
+        var requests = new List<string>();
+        using var http = new FeedHttpClient(new HttpClient(new Handler(request =>
+        {
+            var host = request.RequestUri!.Host;
+            requests.Add(host);
+            var response = host switch
+            {
+                "versionhistory.googleapis.com" => """{"releases":[{"version":"131.0"}]}""",
+                "product-details.mozilla.org" => """{"LATEST_FIREFOX_VERSION":"131.0"}""",
+                "endoflife.date" => """
+                    {"result":[{"name":"acme-delta-archive-sync-utility","publisher":"Acme",
+                    "releases":[{"name":"2","latest":{"name":"2.0"}}]}]}
+                    """,
+                "www.cisa.gov" => """{"vulnerabilities":[]}""",
+                "api.osv.dev" => """{"results":[{}]}""",
+                _ => throw new InvalidOperationException(host)
+            };
+            return new(HttpStatusCode.OK) { Content = new StringContent(response) };
+        })), settings, time);
+        var catalog = new ProductCatalog(http, settings, time, NullLogger<ProductCatalog>.Instance);
+        var store = new Store
+        {
+            State = new()
+            {
+                Apps = [new("sync", "Acme Delta Archive Sync", "1.0") { Vendor = "Acme" },
+                        new("browser", "Browser Chrome Google", "130.0") { Vendor = "Google" },
+                        new("uncovered", "Uncovered Tool", "1.0")],
+                FeedCache = [new(ProductCatalog.FeedName, time.GetUtcNow())
+                {
+                    SourceUrl = settings.Value.Intelligence.WingetCatalogUrl,
+                    Payload = """
+                        [{"Id":"Google.Chrome","Name":"Google Chrome Browser","Publisher":"Google"},
+                         {"Id":"Other.Uncovered","Name":"Uncovered Tool","Publisher":"Other"}]
+                        """u8.ToArray()
+                }]
+            }
+        };
+        IIntelligenceFeed[] feeds = [new OsvFeed(http, settings, time), new EndOfLifeFeed(http, settings, time),
+            new MozillaReleaseFeed(http, settings), new ChromeReleaseFeed(http, settings), new KevFeed(http, settings)];
+
+        await new IntelligenceEngine(store, feeds, time, NullLogger<IntelligenceEngine>.Instance, catalog).RunAsync();
+
+        Assert.Equal(5, requests.Count);
+        Assert.Equal("api.osv.dev", requests[^1]);
+        var findings = store.State.Findings.ToDictionary(finding => finding.AppId);
+        Assert.Equal(2, findings.Count);
+        Assert.Equal("2.0", findings["sync"].RecommendedVersion);
+        Assert.Equal("131.0", findings["browser"].RecommendedVersion);
+        Assert.Equal(ChromeReleaseFeed.FeedName, findings["browser"].Freshness?.FeedName);
+    }
+
+    [Fact]
+    public void WinGetAloneDoesNotCreateFuzzyCandidates()
+    {
+        var lookup = new ProductCatalog.Lookup([], [new("Other.Uncovered", "Uncovered Tool", "Other")]);
+
+        Assert.Equal("tool-uncovered", lookup.Resolve(new("app", "Tool Uncovered", "1.0") { Vendor = "Other" }));
+    }
+
+    [Fact]
+    public void ExactWinGetProductDoesNotFuzzyMatchADifferentCoveredProduct()
+    {
+        var lookup = new ProductCatalog.Lookup(
+            [new("visual-studio", ["Microsoft Visual Studio"], "Microsoft")],
+            [new("Microsoft.VisualStudioCode", "Microsoft Visual Studio Code", "microsoft")]);
+
+        var code = new InstalledApp("code", "Microsoft Visual Studio Code", "1.100.0") { Vendor = "Microsoft" };
+
+        Assert.Equal("microsoft-visual-studio-code", lookup.Resolve(code));
+        Assert.Equal("visual-studio", lookup.Resolve(code with { ProductName = "Visual Studio Microsoft" }));
+    }
+
+    [Fact]
+    public void UnrelatedWinGetPublisherDoesNotBlockCoveredFuzzyMatch()
+    {
+        var lookup = new ProductCatalog.Lookup([new("archive-sync", ["Contoso Archive Sync Utility"], "Contoso")],
+            [new("Fabrikam.ArchiveSync", "Contoso Archive Sync", "fabrikam")]);
+        var app = new InstalledApp("app", "Contoso Archive Sync", "1.0");
+
+        Assert.Equal("archive-sync", lookup.Resolve(app with { Vendor = "Contoso" }));
+        Assert.Equal("contoso-archive-sync", lookup.Resolve(app with { Vendor = "Fabrikam" }));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResolvesWrongProductRecommendationAfterWinGetCorrectsMatchUnlessLegacy(bool legacy)
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        using var http = new FeedHttpClient(new HttpClient(new Handler(_ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+                {"result":[{"name":"visual-studio","label":"Microsoft Visual Studio","publisher":"Microsoft",
+                "releases":[{"name":"2","latest":{"name":"2.0"}}]}]}
+                """)
+        })), settings, time);
+        var snapshot = new FeedCacheEntry(ProductCatalog.FeedName, time.GetUtcNow())
+        {
+            SourceUrl = settings.Value.Intelligence.WingetCatalogUrl, Payload = "[]"u8.ToArray()
+        };
+        var store = new Store
+        {
+            State = new()
+            {
+                Apps = [new("code", "Microsoft Visual Studio Code", "1.0") { Vendor = "Microsoft" }],
+                FeedCache = [snapshot]
+            }
+        };
+        var catalog = new ProductCatalog(http, settings, time, NullLogger<ProductCatalog>.Instance);
+        var engine = new IntelligenceEngine(store, [new EndOfLifeFeed(http, settings, time)], time,
+            NullLogger<IntelligenceEngine>.Instance, catalog);
+        await engine.RunAsync();
+        var finding = Assert.Single(store.State.Findings);
+        Assert.Equal("visual-studio", finding.MatchedProductKey);
+        store.State = store.State with
+        {
+            Findings = [legacy ? finding with { MatchedProductKey = null } : finding],
+            FeedCache = [snapshot with
+            {
+                Payload = """[{"Id":"Microsoft.VisualStudioCode","Name":"Microsoft Visual Studio Code","Publisher":"microsoft"}]"""u8.ToArray()
+            }]
+        };
+
+        await engine.RunAsync();
+
+        Assert.Equal(legacy ? FindingStatus.Active : FindingStatus.Resolved, Assert.Single(store.State.Findings).Status);
+    }
+
+    [Fact]
+    public async Task KeepsOutdatedSnoozeWhenVendorListNoLongerContainsAnAliasedProduct()
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        var response = """{"releases":[{"version":"131.0"}]}""";
+        using var http = new FeedHttpClient(new HttpClient(new Handler(_ =>
+            new(HttpStatusCode.OK) { Content = new StringContent(response) })), settings, time);
+        var catalog = new ProductCatalog(http, settings, time, NullLogger<ProductCatalog>.Instance);
+        var store = new Store
+        {
+            State = new()
+            {
+                Apps = [new("browser", "Google Chrome Browser", "130.0") { Vendor = "Google" }],
+                FeedCache = [new(ProductCatalog.FeedName, time.GetUtcNow())
+                {
+                    SourceUrl = settings.Value.Intelligence.WingetCatalogUrl,
+                    Payload = """[{"Id":"Google.Chrome","Name":"Google Chrome Browser","Publisher":"Google"}]"""u8.ToArray()
+                }]
+            }
+        };
+        var engine = new IntelligenceEngine(store, [new ChromeReleaseFeed(http, settings)], time,
+            NullLogger<IntelligenceEngine>.Instance, catalog);
+        await engine.RunAsync();
+        var finding = Assert.Single(store.State.Findings);
+        store.State = store.State with { Snoozes = [new(finding.Id, time.GetUtcNow().AddDays(1), "waiting")] };
+        response = """{"releases":[]}""";
+
+        await engine.RunAsync();
+
+        Assert.Equal(FindingStatus.Snoozed, Assert.Single(store.State.Findings).Status);
+        Assert.Equal(finding.Id, Assert.Single(store.State.Snoozes).FindingId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnavailableChromeFeedDoesNotBlockResolutionForAnUnrelatedProduct(bool installChrome)
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        using var http = new FeedHttpClient(new HttpClient(new Handler(request =>
+            request.RequestUri!.Host == "endoflife.date"
+                ? new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"result":[{"name":"widgetforge","releases":[{"name":"2","latest":{"name":"2.0"}}]},
+                                   {"name":"chrome","releases":[{"name":"2","latest":{"name":"2.0"}}]}]}
+                        """)
+                }
+                : new(HttpStatusCode.ServiceUnavailable))), settings, time);
+        var apps = new List<InstalledApp> { new("widget", "WidgetForge", "1.0") };
+        if (installChrome)
+            apps.Add(new("chrome", "Google Chrome", "1.0") { Vendor = "Google" });
+        var store = new Store { State = new() { Apps = apps } };
+        var engine = new IntelligenceEngine(store, [new ChromeReleaseFeed(http, settings),
+            new EndOfLifeFeed(http, settings, time)], time, NullLogger<IntelligenceEngine>.Instance);
+        await engine.RunAsync();
+        Assert.Equal(apps.Count, store.State.Findings.Count);
+        Assert.All(store.State.Findings, finding => Assert.Equal(FindingStatus.Active, finding.Status));
+        store.State = store.State with { Apps = apps.Select(app => app with { InstalledVersion = "2.0" }).ToArray() };
+
+        await engine.RunAsync();
+
+        Assert.Equal(FindingStatus.Resolved, Assert.Single(store.State.Findings, finding => finding.AppId == "widget").Status);
+        if (installChrome)
+            Assert.Equal(FindingStatus.Active, Assert.Single(store.State.Findings, finding => finding.AppId == "chrome").Status);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResolvesOldUpdateFindingWhenLifecycleFeedRetiresTheLastSupportedRelease(bool byDate)
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        var retired = false;
+        using var http = new FeedHttpClient(new HttpClient(new Handler(_ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(retired
+                ? byDate
+                    ? """{"result":[{"name":"widgetforge","releases":[{"name":"1","eolFrom":"1969-12-31","latest":{"name":"1.1"}},{"name":"2","eolFrom":"1970-01-01","latest":{"name":"2.0"}}]}]}"""
+                    : """{"result":[{"name":"widgetforge","releases":[{"name":"1","isEol":true,"latest":{"name":"1.1"}},{"name":"2","isEol":true,"latest":{"name":"2.0"}}]}]}"""
+                : """{"result":[{"name":"widgetforge","releases":[{"name":"1","latest":{"name":"1.1"}},{"name":"2","latest":{"name":"2.0"}}]}]}""")
+        })), settings, time);
+        var store = new Store { State = new() { Apps = [new("widget", "WidgetForge", "1.0")] } };
+        var engine = new IntelligenceEngine(store, [new EndOfLifeFeed(http, settings, time)], time,
+            NullLogger<IntelligenceEngine>.Instance);
+        await engine.RunAsync();
+        Assert.Equal(FindingStatus.Active, Assert.Single(store.State.Findings).Status);
+        retired = true;
+
+        await engine.RunAsync();
+
+        Assert.Equal(FindingStatus.Resolved, Assert.Single(store.State.Findings, item => item.Type == FindingType.Outdated).Status);
+        var eol = Assert.Single(store.State.Findings, item => item.Type == FindingType.EndOfLife);
+        Assert.Equal(FindingStatus.Active, eol.Status);
+        Assert.Null(eol.RecommendedVersion);
+    }
+
+    [Fact]
     public async Task WingetAliasesBridgeToCachedLifecycleProductsAndOfflineFallback()
     {
         var settings = Options.Create(new ThreatInventoryOptions());
