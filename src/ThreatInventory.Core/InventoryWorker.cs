@@ -5,8 +5,11 @@ using ThreatInventory.Core.Abstractions;
 namespace ThreatInventory.Core;
 
 public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCoordinator? discovery = null,
-    IInstallWatcher? watcher = null) : BackgroundService
+    IInstallWatcher? watcher = null, TimeProvider? clock = null) : BackgroundService
 {
+    private static readonly TimeSpan MaxScheduleDelay = TimeSpan.FromDays(30);
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         logger.LogInformation("ThreatInventory worker started.");
@@ -24,8 +27,18 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
         do
         {
             await RunDiscoveryAsync(() => coordinator.TryFullDiscoveryAsync(false, token));
-            await Task.Delay(coordinator.Interval, token);
+            await WaitForNextDiscoveryAsync(coordinator.Interval, token);
         } while (!token.IsCancellationRequested);
+    }
+
+    private async Task WaitForNextDiscoveryAsync(TimeSpan interval, CancellationToken token)
+    {
+        while (interval > MaxScheduleDelay)
+        {
+            await Task.Delay(MaxScheduleDelay, _clock, token);
+            interval -= MaxScheduleDelay;
+        }
+        await Task.Delay(interval, _clock, token);
     }
 
     private async Task WatchInstallsAsync(DiscoveryCoordinator coordinator, CancellationToken token)

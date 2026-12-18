@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using System.Threading.Channels;
 using ThreatInventory.Core;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
@@ -12,6 +13,36 @@ namespace ThreatInventory.UnitTests;
 public sealed class DiscoveryCoordinatorTests
 {
     private static readonly string Executable = Path.Combine(Path.GetTempPath(), "Editor", "editor.exe");
+
+    [Fact]
+    public async Task WorkerWaitsForLongDiscoveryIntervalsInCancellableChunks()
+    {
+        var scanner = new Scanner();
+        var store = new StateStore();
+        var scheduler = new ScheduledClock();
+        var settings = new ThreatInventoryOptions
+        {
+            Schedule = new ScheduleOptions { FullDiscoveryInterval = TimeSpan.FromDays(90) + TimeSpan.FromHours(1) }
+        };
+        var coordinator = new DiscoveryCoordinator([], [scanner], store, Options.Create(settings), scheduler,
+            NullLogger<DiscoveryCoordinator>.Instance);
+        using var worker = new InventoryWorker(NullLogger<InventoryWorker>.Instance, coordinator, clock: scheduler);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await worker.StartAsync(timeout.Token);
+
+        for (var step = 0; step < 4; step++)
+        {
+            var timer = await scheduler.Timers.Reader.ReadAsync(timeout.Token);
+            Assert.Equal(step < 3 ? TimeSpan.FromDays(30) : TimeSpan.FromHours(1), timer.Due);
+            Assert.Equal(1, scanner.Calls);
+            timer.Fire();
+        }
+
+        Assert.Equal(TimeSpan.FromDays(30), (await scheduler.Timers.Reader.ReadAsync(timeout.Token)).Due);
+        Assert.Equal(2, scanner.Calls);
+        await worker.StopAsync(timeout.Token);
+        Assert.True(worker.ExecuteTask!.IsCanceled);
+    }
 
     [Fact]
     public async Task SameNameProductsFromDifferentVendorsGetDistinctIds()
@@ -304,6 +335,27 @@ public sealed class DiscoveryCoordinatorTests
         public override long GetTimestamp() => _elapsed.Ticks;
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch + _elapsed;
         public void Advance(TimeSpan time) => _elapsed += time;
+    }
+
+    private sealed class ScheduledClock : TimeProvider
+    {
+        public Channel<ScheduledTimer> Timers { get; } = Channel.CreateUnbounded<ScheduledTimer>();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ScheduledTimer(dueTime, callback, state);
+            Assert.True(Timers.Writer.TryWrite(timer));
+            return timer;
+        }
+    }
+
+    private sealed class ScheduledTimer(TimeSpan due, TimerCallback callback, object? state) : ITimer
+    {
+        public TimeSpan Due => due;
+        public void Fire() => callback(state);
+        public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+        public void Dispose() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class SignalSource(IEnumerable<InstallChange> signals) : IInstallSignalSource, IDisposable
