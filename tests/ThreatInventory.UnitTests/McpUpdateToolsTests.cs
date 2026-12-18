@@ -50,6 +50,21 @@ public sealed class McpUpdateToolsTests
         Assert.Equal(TimeSpan.Zero, result.UntilUtc.Offset);
     }
 
+    [Theory]
+    [InlineData("openSUSE-SU:2026:0001-1", "https://osv.dev/vulnerability/openSUSE-SU%3A2026%3A0001-1")]
+    [InlineData("openSUSE-SU%3A2026%3A0001-1", "https://osv.dev/vulnerability/openSUSE-SU%3A2026%3A0001-1")]
+    [InlineData("openSUSE-SU%3A2026%2F0001-1", null)]
+    public async Task ListUpdatesEncodesSafeOsvIdsAndRejectsEncodedSeparators(string id, string? expected)
+    {
+        var tools = CreateTools(new("app", "Editor", "1.0"), new("finding", "app",
+            FindingType.Vulnerability, FindingSeverity.High)
+        {
+            AdvisoryUrl = new("https://osv.dev/vulnerability/" + id + "?secret=discard")
+        });
+        var update = Assert.Single((await tools.ListUpdatesAsync()).Updates);
+        Assert.Equal(expected, update.AdvisoryUrl?.AbsoluteUri);
+    }
+
     private static McpUpdateTools CreateTools(InstalledApp app, Finding? finding = null, TimeProvider? clock = null)
     {
         var trigger = new UnusedScanTrigger();

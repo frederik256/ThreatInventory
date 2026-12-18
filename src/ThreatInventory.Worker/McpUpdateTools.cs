@@ -170,15 +170,26 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
         var path = url.AbsolutePath;
         if (path.Length > 256)
             return null;
+        if (url.Host == "osv.dev")
+            return PublicOsvAdvisory(path);
         var publicPath = url.Host switch
         {
             "www.firefox.com" => path is "/en-US/firefox/releases/" or "/en-US/firefox/enterprise/",
             "chromereleases.googleblog.com" => path == "/",
             "endoflife.date" => EolPathPattern().IsMatch(path),
-            "osv.dev" => OsvPathPattern().IsMatch(path),
             _ => false
         };
         return publicPath ? new(url.GetLeftPart(UriPartial.Path)) : null;
+    }
+
+    private static Uri? PublicOsvAdvisory(string path)
+    {
+        const string prefix = "/vulnerability/";
+        if (!path.StartsWith(prefix, StringComparison.Ordinal))
+            return null;
+        var id = Uri.UnescapeDataString(path[prefix.Length..]);
+        return id is not ("." or "..") && OsvIdPattern().IsMatch(id)
+            ? new("https://osv.dev" + prefix + Uri.EscapeDataString(id)) : null;
     }
 
     private static T? ParseFilter<T>(string? input) where T : struct, Enum
@@ -210,8 +221,8 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
     [GeneratedRegex(@"\A/[a-z0-9][a-z0-9-]*/?\z", RegexOptions.CultureInvariant)]
     private static partial Regex EolPathPattern();
 
-    [GeneratedRegex(@"\A/vulnerability/[A-Za-z0-9][A-Za-z0-9_.-]*\z", RegexOptions.CultureInvariant)]
-    private static partial Regex OsvPathPattern();
+    [GeneratedRegex(@"\A[A-Za-z0-9:_.-]+\z", RegexOptions.CultureInvariant)]
+    private static partial Regex OsvIdPattern();
 
     public sealed record Update(string FindingId, string? ProductName, string? InstalledVersion,
         string? RecommendedVersion, string Type, string Severity, bool IsKnownExploited,
