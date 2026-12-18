@@ -371,6 +371,31 @@ public sealed class WindowsDiscoveryTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScannerContinuesBelowConfiguredRootAfterFindingTopLevelExecutable(bool includeAncestor)
+    {
+        var ancestor = Path.Combine(Path.GetTempPath(), "discovery");
+        var root = Path.Combine(ancestor, "Downloads");
+        var setup = Path.Combine(root, "setup.exe");
+        var helper = Path.Combine(root, "setup-helper.dll");
+        var folder = Path.Combine(root, "Editor");
+        var anchor = Path.Combine(folder, "Editor.exe");
+        var files = new ScanFileSystemStub
+        {
+            Directories = [ancestor, root, folder],
+            Children = new() { [ancestor] = [root], [root] = [setup, helper, folder], [folder] = [anchor] },
+            OpenFile = path => path == helper ? throw new InvalidOperationException("Opened an extra root binary.") :
+                new MemoryStream()
+        };
+        var result = await Scanner(files, new PeReaderStub()).ScanSnapshotAsync(
+            new DiscoveryOptions { ScanRoots = includeAncestor ? [ancestor, root] : [root] }, default);
+
+        Assert.Equal(new[] { anchor, setup }, result.Apps.Select(app => app.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(folder, Assert.Single(result.PrunedPaths));
+    }
+
+    [Theory]
     [InlineData(DiscoverySource.Registry)]
     [InlineData(DiscoverySource.Msix)]
     [InlineData(DiscoverySource.Winget)]

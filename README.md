@@ -54,7 +54,8 @@ falls back to other supported binaries (`.dll`, `.sys`, `.ocx`, `.scr`, `.cpl`,
 `.drv`, and `.efi`, case-insensitive). The first binary with usable PE version
 metadata identifies the application; the scanner uses the product name or
 filename and stops scanning that folder and its subfolders. When no binary
-identifies an app, the scanner continues into the subfolders.
+identifies an app, the scanner continues into the subfolders. Configured scan
+roots are not pruned when a top-level binary identifies an app.
 
 The manifest records the single filesystem anchor's path, size, UTC modification
 time, and MD5 hash if it is no larger than 64 KiB or the configured read cap,

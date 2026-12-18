@@ -78,9 +78,9 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
         var identified = registeredRoots.ToHashSet(ScanPaths.Comparer);
         var targets = options.ScanRoots.Select(Path.GetFullPath).Select(Path.TrimEndingDirectorySeparator)
             .Where(path => policy.IsInScope(path) && !IsRegistered(path))
-            .Distinct(ScanPaths.Comparer).OrderBy(path => path.Length).ToArray();
+            .ToHashSet(ScanPaths.Comparer);
         var roots = new List<string>();
-        foreach (var target in targets)
+        foreach (var target in targets.OrderBy(path => path.Length))
             if (!roots.Any(root => ScanPaths.Contains(root, target)))
                 roots.Add(target);
 
@@ -149,7 +149,7 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
             return false;
         }
 
-        ScanTarget? Inspect(ScanTarget target, CancellationToken token, out bool match)
+        ScanTarget? Inspect(ScanTarget target, CancellationToken token, out bool match, bool probe = true)
         {
             match = false;
             var (path, physicalPath, depth, _) = target;
@@ -187,7 +187,7 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
             }
             catch (Exception ex) when (IsMissing(ex)) { return null; }
             catch (Exception ex) when (IsInaccessible(ex)) { Inaccessible(path, ex); return null; }
-            match = ScanPaths.IsProgramFile(path) && Probe(path);
+            match = probe && ScanPaths.IsProgramFile(path) && Probe(path);
             return null;
         }
 
@@ -218,15 +218,21 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
 
             var folderName = Path.GetFileName(path);
             var children = new List<ScanTarget>();
+            var canPrune = !targets.Contains(path);
+            var foundAnchor = false;
             foreach (var entry in entries.OrderBy(ProbeOrder).ThenBy(entry => entry, StringComparer.Ordinal))
             {
                 var child = new ScanTarget(entry, Path.Combine(physicalPath, Path.GetFileName(entry)), depth + 1, directory);
-                if (Inspect(child, token, out var match) is { } subdirectory)
+                if (Inspect(child, token, out var match, probe: !foundAnchor) is { } subdirectory)
                     children.Add(subdirectory);
                 if (match)
                 {
-                    pruned.Add(path);
-                    return;
+                    foundAnchor = true;
+                    if (canPrune)
+                    {
+                        pruned.Add(path);
+                        return;
+                    }
                 }
             }
             foreach (var child in children)
