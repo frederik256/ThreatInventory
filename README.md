@@ -94,7 +94,7 @@ through `IStateStore.UpdateAsync` to preserve receipts and concurrent changes.
 At startup and every two hours by default, the worker evaluates the persisted
 inventory and records vulnerable, end-of-life (including approaching EOL), and
 outdated versions in local state. Vendor release metadata (Mozilla Firefox and
-Windows Google Chrome) wins against comparable open metadata unless a newer
+Google Chrome for the host platform) wins against comparable open metadata unless a newer
 publication is available. The endoflife.date bulk snapshot also covers products
 identified by catalog names or aliases. CISA KEV enriches matched vulnerability
 IDs; KEV alone does not establish that an installed version is affected.

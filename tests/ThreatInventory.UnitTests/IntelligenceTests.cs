@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
@@ -10,6 +11,22 @@ namespace ThreatInventory.UnitTests;
 
 public sealed class IntelligenceTests
 {
+    [Fact]
+    public void DefaultChromeFeedUsesTheHostPlatform()
+    {
+        var segments = new Uri(new IntelligenceOptions().ChromeUrl).Segments;
+
+        if (OperatingSystem.IsLinux())
+            Assert.Equal("linux/", segments[4]);
+        else if (OperatingSystem.IsWindows())
+            Assert.Equal(RuntimeInformation.OSArchitecture switch
+            {
+                Architecture.Arm64 => "win_arm64/",
+                Architecture.X64 => "win64/",
+                _ => "win/"
+            }, segments[4]);
+    }
+
     [Fact]
     public async Task RejectsFeedWithOversizedContentLength()
     {
