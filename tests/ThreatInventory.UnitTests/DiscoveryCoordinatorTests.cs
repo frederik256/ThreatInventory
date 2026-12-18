@@ -37,15 +37,20 @@ public sealed class DiscoveryCoordinatorTests
     public async Task ScopedHooksKeepRemainingEvidenceThenReconcileTheLastRemoval()
     {
         var registry = new Collector { Snapshot = [App(DiscoverySource.Registry, "Example  Editor", "1.2") with
-            { Vendor = "Vendor" }] };
-        var scanner = new Scanner { Snapshot = new([App(DiscoverySource.FileSystem, "example editor", "1.2.1",
-            Executable)], []) };
+            { Vendor = "Vendor", InstallDirectory = Path.Combine(Path.GetTempPath(), "Uninstalled") }] };
+        var portable = App(DiscoverySource.FileSystem, "example editor", "2.2.1", Executable) with
+        {
+            InstallDirectory = Path.GetDirectoryName(Executable),
+            Evidence = [new(DiscoverySource.FileSystem, "1.0.0") { Location = Executable, IsFileVersion = true },
+                new(DiscoverySource.FileSystem, "2.2.1") { Location = Executable }]
+        };
+        var scanner = new Scanner { Snapshot = new([portable], []) };
         var store = new StateStore();
         var coordinator = Coordinator(registry, scanner, store, new Clock());
         Assert.True(await coordinator.TryTriggerDiscoveryAsync());
         var installed = Assert.Single(store.State.Apps);
         Assert.Equal("1.2", installed.InstalledVersion);
-        Assert.Equal(2, installed.Evidence.Count);
+        Assert.Equal(3, installed.Evidence.Count);
         var scannedAt = store.State.LastDiscoveryScanUtc;
         Assert.NotNull(scannedAt);
         store.State = WithFinding(store.State, installed.Id);
@@ -54,8 +59,10 @@ public sealed class DiscoveryCoordinatorTests
         await coordinator.ApplyInstallChangesAsync([new("", true) { Source = DiscoverySource.Registry }]);
         var remaining = Assert.Single(store.State.Apps);
         Assert.Equal(installed.Id, remaining.Id);
-        Assert.Equal("1.2.1", remaining.InstalledVersion);
-        Assert.Equal(DiscoverySource.FileSystem, Assert.Single(remaining.Evidence).Source);
+        Assert.Equal("2.2.1", remaining.InstalledVersion);
+        Assert.Equal(Path.GetDirectoryName(Executable), remaining.InstallDirectory);
+        Assert.Equal(2, remaining.Evidence.Count);
+        Assert.All(remaining.Evidence, evidence => Assert.Equal(DiscoverySource.FileSystem, evidence.Source));
         Assert.Equal(FindingStatus.Snoozed, Assert.Single(store.State.Findings).Status);
         Assert.Equal(1, scanner.Calls);
 

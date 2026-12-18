@@ -96,12 +96,21 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         var discovered = registered.SelectMany(result => result.Apps ?? []).Concat(files?.Apps ?? []).ToArray();
         var intact = state.Apps.SelectMany(app => app.Evidence
             .Where(KeepEvidence)
-            .GroupBy(evidence => evidence.Source)
-            .Select(group => app with
+            .GroupBy(evidence => (evidence.Source, evidence.Location))
+            .Select(group =>
             {
-                InstalledVersion = group.Any(evidence => evidence.Version == app.InstalledVersion)
-                    ? app.InstalledVersion : group.First().Version,
-                Evidence = group.ToArray()
+                var version = group.OrderBy(evidence => evidence.IsFileVersion)
+                    .ThenByDescending(evidence => evidence.Version == app.InstalledVersion)
+                    .ThenBy(evidence => Version.TryParse(evidence.Version, out var parsed) ? parsed : null)
+                    .ThenBy(evidence => evidence.Version, StringComparer.Ordinal)
+                    .First();
+                return app with
+                {
+                    InstalledVersion = version.Version,
+                    InstallDirectory = group.Key.Source == DiscoverySource.FileSystem &&
+                        group.Key.Location is { } path ? Path.GetDirectoryName(path) : group.Key.Location,
+                    Evidence = group.ToArray()
+                };
             }));
         var apps = MergeApps(discovered.Concat(intact));
         var reconciled = StateReconciler.ReconcileFullDiscovery(state, apps, completed);
@@ -165,7 +174,8 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
                     .FirstOrDefault(directory => !string.IsNullOrWhiteSpace(directory)),
                 Evidence = preferred.SelectMany(app => app.Evidence).Distinct()
                     .OrderBy(evidence => evidence.Source).ThenBy(evidence => evidence.Version, StringComparer.Ordinal)
-                    .ThenBy(evidence => evidence.Location, StringComparer.Ordinal).ToArray()
+                    .ThenBy(evidence => evidence.Location, StringComparer.Ordinal)
+                    .ThenBy(evidence => evidence.IsFileVersion).ToArray()
             };
         }).OrderBy(app => app.Id, StringComparer.Ordinal).ToArray();
 
