@@ -22,6 +22,7 @@ public sealed class ConfigurationTests
         Assert.True(options.Discovery.SkipReparsePoints);
         Assert.Equal(TimeSpan.FromHours(2), options.Schedule.IntelInterval);
         Assert.Equal("127.0.0.1", options.Mcp.ListenAddress);
+        Assert.False(options.Mcp.EnableNetBirdOverlay);
         Assert.True(options.Smtp.UseTls);
         Assert.True(new ThreatInventoryOptionsValidator().Validate(null, options).Succeeded);
         Assert.Null(typeof(SmtpOptions).GetProperty("Password"));
@@ -65,12 +66,39 @@ public sealed class ConfigurationTests
     [InlineData("127.0.0.2", true)]
     [InlineData("0.0.0.0", false)]
     [InlineData("192.0.2.1", false)]
+    [InlineData("100.64.0.1", false)]
     [InlineData("localhost.example", false)]
     public void AllowsOnlyLoopbackMcpListeners(string address, bool valid)
     {
         var options = new ThreatInventoryOptions { Mcp = new() { ListenAddress = address } };
 
         Assert.Equal(valid, new ThreatInventoryOptionsValidator().Validate(null, options).Succeeded);
+    }
+
+    [Theory]
+    [InlineData("localhost")]
+    [InlineData("127.0.0.1")]
+    [InlineData("::")]
+    [InlineData("0.0.0.0")]
+    [InlineData("192.0.2.1")]
+    public void OverlayModeRejectsAddressesOutsideTheOverlay(string address)
+    {
+        var options = new ThreatInventoryOptions { Mcp = new() { ListenAddress = address, EnableNetBirdOverlay = true } };
+
+        Assert.True(new ThreatInventoryOptionsValidator().Validate(null, options).Failed);
+    }
+
+    [Theory]
+    [InlineData("100.64.0.0")]
+    [InlineData("100.127.255.255")]
+    public void OverlayConfigurationAcceptsAddressesInTheOverlayRange(string address)
+    {
+        var options = new ThreatInventoryOptions
+        {
+            Mcp = new() { ListenAddress = address, EnableNetBirdOverlay = true }
+        };
+
+        Assert.True(new ThreatInventoryOptionsValidator().Validate(null, options).Succeeded);
     }
 
     [Fact]

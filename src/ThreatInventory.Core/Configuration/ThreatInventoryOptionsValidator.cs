@@ -59,8 +59,14 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
                 string.IsNullOrWhiteSpace(package.Value.Ecosystem) || package.Value.Ecosystem.Length > 128 ||
                 string.IsNullOrWhiteSpace(package.Value.Name) || package.Value.Name.Length > 256))
             errors.Add("Intelligence.OsvPackages entries must provide a bounded ecosystem and package name.");
-        if (!string.Equals(options.Mcp.ListenAddress, "localhost", StringComparison.OrdinalIgnoreCase) &&
-            !(IPAddress.TryParse(options.Mcp.ListenAddress, out var address) && IPAddress.IsLoopback(address)))
+        IPAddress.TryParse(options.Mcp.ListenAddress, out var address);
+        if (options.Mcp.EnableNetBirdOverlay)
+        {
+            if (!McpNetwork.IsOverlayAddress(address))
+                errors.Add("Mcp.ListenAddress must be an IPv4 address in 100.64.0.0/10 when NetBird overlay mode is enabled.");
+        }
+        else if (!string.Equals(options.Mcp.ListenAddress, "localhost", StringComparison.OrdinalIgnoreCase) &&
+            !(address is not null && IPAddress.IsLoopback(address)))
             errors.Add("Mcp.ListenAddress must be localhost or a loopback IP address.");
         if (options.Mcp.Port is < 1 or > 65535 || options.Smtp.Port is < 1 or > 65535)
             errors.Add("MCP and SMTP ports must be between 1 and 65535.");
