@@ -5,11 +5,12 @@ with a service and CI scaffold; it does not yet perform inventory scans.
 
 ## Layout
 
-- `src/ThreatInventory.Core`: platform-independent worker logic.
+- `src/ThreatInventory.Core`: inventory and findings models, service contracts,
+  configuration, and local state and secrets storage.
 - `src/ThreatInventory.Worker`: executable host and service lifetime configuration.
   The same host supports the Windows Service Control Manager and Linux systemd
   when launched by them, or runs in the console for development.
-- `tests/ThreatInventory.UnitTests`: xUnit tests of worker lifecycle behavior.
+- `tests/ThreatInventory.UnitTests`: xUnit tests of worker lifecycle and core behavior.
 - `tests/ThreatInventory.IntegrationTests`: xUnit tests with
   [Testcontainers for .NET](https://dotnet.testcontainers.org/). The initial
   smoke test reaches an HTTP dependency in a disposable nginx container; nginx
@@ -17,6 +18,25 @@ with a service and CI scaffold; it does not yet perform inventory scans.
 - `tests/ThreatInventory.E2ETests`: xUnit smoke test that launches the built
   worker as a separate process and verifies startup. It runs without Docker
   because the worker has no external dependencies yet.
+
+## Core configuration and storage
+
+The `ThreatInventory` configuration section supports `Discovery:ScanRoots`
+(recursive directories; defaults to the system drive on Windows or `/` on Linux),
+`Schedule:IntelInterval` (defaults to two hours), and settings for SMTP, loopback
+MCP, and local control. This scaffold validates configuration but does not yet
+scan, notify, or expose an endpoint.
+
+State and secrets default to `state.json` and `secrets.dat` under the service
+account's local application data directory, in the `ThreatInventory` subdirectory.
+Use `DataDirectory`, `StatePath`, or `SecretsPath` to override those locations.
+Use dedicated, trusted directories: the stores restrict permissions on the
+files and their containing directories. Configure `ServiceAccount` when a
+dedicated Windows identity needs access. Windows secrets use machine-scoped
+DPAPI and restricted NTFS ACLs; Linux secrets rely on service-owned 0600 files
+in 0700 directories. On Linux, an optional systemd `LoadCredential=secrets.json:…`
+supplies the same versioned secrets JSON as a read-only override. Rotate it
+at the credential source rather than through the store.
 
 ## Build and test locally
 

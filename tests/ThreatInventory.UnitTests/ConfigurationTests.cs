@@ -1,0 +1,77 @@
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using ThreatInventory.Core;
+using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Secrets;
+using ThreatInventory.Core.State;
+using Xunit;
+
+namespace ThreatInventory.UnitTests;
+
+public sealed class ConfigurationTests
+{
+    [Fact]
+    public void DefaultsAreValidAndSecurityConscious()
+    {
+        var options = new ThreatInventoryOptions();
+
+        Assert.Equal(OperatingSystem.IsWindows() ? Path.GetPathRoot(Environment.SystemDirectory) : "/",
+            Assert.Single(options.Discovery.ScanRoots));
+        Assert.True(options.Discovery.SkipReparsePoints);
+        Assert.Equal(TimeSpan.FromHours(2), options.Schedule.IntelInterval);
+        Assert.Equal("127.0.0.1", options.Mcp.ListenAddress);
+        Assert.True(options.Smtp.UseTls);
+        Assert.True(new ThreatInventoryOptionsValidator().Validate(null, options).Succeeded);
+        Assert.Null(typeof(SmtpOptions).GetProperty("Password"));
+        Assert.Null(typeof(McpOptions).GetProperty("BearerToken"));
+    }
+
+    [Theory]
+    [InlineData("localhost", true)]
+    [InlineData("::1", true)]
+    [InlineData("127.0.0.2", true)]
+    [InlineData("0.0.0.0", false)]
+    [InlineData("192.0.2.1", false)]
+    [InlineData("localhost.example", false)]
+    public void AllowsOnlyLoopbackMcpListeners(string address, bool valid)
+    {
+        var options = new ThreatInventoryOptions { Mcp = new() { ListenAddress = address } };
+
+        Assert.Equal(valid, new ThreatInventoryOptionsValidator().Validate(null, options).Succeeded);
+    }
+
+    [Fact]
+    public void ReportsEmptyRootsAndUnsafeLimits()
+    {
+        var options = new ThreatInventoryOptions
+        {
+            Discovery = new() { ScanRoots = [], MaxConcurrencyPerDisk = 0, MaxPeHeaderReadBytes = -1 },
+            Schedule = new() { IntelInterval = TimeSpan.Zero },
+            Mcp = new() { Port = 0, MaxRequestBodyBytes = -1, MaxConcurrentConnections = 0 }
+        };
+
+        var result = new ThreatInventoryOptionsValidator().Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.Equal(5, result.Failures!.Count());
+    }
+
+    [Fact]
+    public void ConfiguredRootsReplaceDefaultsAndStoresResolveFromDi()
+    {
+        var roots = new[] { Path.Combine(Path.GetTempPath(), "one"), Path.Combine(Path.GetTempPath(), "two") };
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ThreatInventory:Discovery:ScanRoots:0"] = roots[0],
+            ["ThreatInventory:Discovery:ScanRoots:1"] = roots[1]
+        }).Build();
+        using var provider = new ServiceCollection().AddThreatInventoryCore(configuration).BuildServiceProvider();
+
+        Assert.Equal(roots, provider.GetRequiredService<IOptions<ThreatInventoryOptions>>().Value.Discovery.ScanRoots);
+        Assert.IsType<JsonStateStore>(provider.GetRequiredService<IStateStore>());
+        Assert.IsType<FileSecretsStore>(provider.GetRequiredService<ISecretsStore>());
+        Assert.Same(provider.GetRequiredService<IStateStore>(), provider.GetRequiredService<IStateStore>());
+    }
+}
