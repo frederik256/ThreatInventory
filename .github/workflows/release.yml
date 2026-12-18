@@ -1,0 +1,255 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to publish (e.g. v0.1.0)'
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'Directory.Build.props'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      ref: ${{ steps.meta.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Resolve version and ref
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_VERSION=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Directory.Build.props | head -n 1)
+            BASE_VERSION="${BASE_VERSION:-0.1.0}"
+            TAG="v${BASE_VERSION}-pr"
+            REF="$COMMIT_SHA"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            if ! git rev-parse --verify "refs/tags/${TAG}" >/dev/null 2>&1; then
+              echo "Tag '${TAG}' does not exist in this repository." >&2
+              exit 1
+            fi
+            REF="$TAG"
+          else
+            TAG="$REF_NAME"
+            REF="$REF_NAME"
+          fi
+
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "Tag '${TAG}' must match v<major>.<minor>.<patch>[-<prerelease>]." >&2
+            exit 1
+          fi
+
+          VERSION="${BASH_REMATCH[1]}"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "prerelease=${PRERELEASE}"
+            echo "ref=${REF}"
+          } >> "$GITHUB_OUTPUT"
+
+  package:
+    name: Package (${{ matrix.name }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            rid: win-x64
+            archive_ext: zip
+            smoke_test: true
+          - name: windows-arm64
+            os: windows-latest
+            rid: win-arm64
+            archive_ext: zip
+            smoke_test: false
+          - name: ubuntu-x64
+            os: ubuntu-latest
+            rid: linux-x64
+            archive_ext: tar.gz
+            smoke_test: true
+          - name: ubuntu-arm64
+            os: ubuntu-latest
+            rid: linux-arm64
+            archive_ext: tar.gz
+            smoke_test: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish and archive (Windows)
+        if: matrix.archive_ext == 'zip'
+        shell: pwsh
+        env:
+          RID: ${{ matrix.rid }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SMOKE_TEST: ${{ matrix.smoke_test }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP "stage-$env:RID"
+          $dist = Join-Path (Get-Location) 'dist'
+          Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $stage, $dist -Force | Out-Null
+
+          dotnet publish src/ThreatInventory.Worker -c Release -r $env:RID --self-contained false "-p:Version=$env:VERSION" -o (Join-Path $stage 'worker')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet publish src/ThreatInventory.Cli -c Release -r $env:RID --self-contained false "-p:Version=$env:VERSION" -o (Join-Path $stage 'cli')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $workerExe = Join-Path $stage 'worker\ThreatInventory.Worker.exe'
+          $cliExe = Join-Path $stage 'cli\threatinv.exe'
+          if (-not (Test-Path -LiteralPath $workerExe) -or -not (Test-Path -LiteralPath $cliExe)) {
+            throw 'Expected Windows executables were not produced.'
+          }
+
+          if ($env:SMOKE_TEST -eq 'true') {
+            $cliVersion = (& $cliExe --version).Trim()
+            if ($LASTEXITCODE -ne 0 -or -not $cliVersion.StartsWith($env:VERSION)) {
+              throw "Unexpected CLI version output: '$cliVersion' (expected prefix '$env:VERSION')."
+            }
+          }
+
+          New-Item -ItemType Directory -Path (Join-Path $stage 'scripts\windows'), (Join-Path $stage 'docs') -Force | Out-Null
+          Copy-Item -LiteralPath 'scripts\windows\Install-ThreatInventory.ps1' -Destination (Join-Path $stage 'scripts\windows\Install-ThreatInventory.ps1')
+          Copy-Item -LiteralPath 'docs\netbird-mcp-runbook.md' -Destination (Join-Path $stage 'docs\netbird-mcp-runbook.md')
+          Copy-Item -LiteralPath 'README.md' -Destination (Join-Path $stage 'README.md')
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE')
+
+          $archive = Join-Path $dist "ThreatInventory-$env:VERSION-$env:RID.zip"
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive -Force
+
+      - name: Publish and archive (Ubuntu / Linux)
+        if: matrix.archive_ext == 'tar.gz'
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SMOKE_TEST: ${{ matrix.smoke_test }}
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/stage-${RID}"
+          DIST="${PWD}/dist"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE" "$DIST"
+
+          dotnet publish src/ThreatInventory.Worker -c Release -r "$RID" --self-contained false "-p:Version=${VERSION}" -o "${STAGE}/worker"
+          dotnet publish src/ThreatInventory.Cli -c Release -r "$RID" --self-contained false "-p:Version=${VERSION}" -o "${STAGE}/cli"
+
+          WORKER_BIN="${STAGE}/worker/ThreatInventory.Worker"
+          CLI_BIN="${STAGE}/cli/threatinv"
+          test -f "$WORKER_BIN"
+          test -f "$CLI_BIN"
+          chmod +x "$WORKER_BIN" "$CLI_BIN"
+
+          if [ "$SMOKE_TEST" = "true" ]; then
+            CLI_VERSION="$("$CLI_BIN" --version | tr -d '\r\n')"
+            if [[ "$CLI_VERSION" != "${VERSION}"* ]]; then
+              echo "Unexpected CLI version output: '${CLI_VERSION}' (expected prefix '${VERSION}')." >&2
+              exit 1
+            fi
+          fi
+
+          mkdir -p "${STAGE}/docs"
+          cp docs/netbird-mcp-runbook.md "${STAGE}/docs/netbird-mcp-runbook.md"
+          cp README.md "${STAGE}/README.md"
+          cp LICENSE "${STAGE}/LICENSE"
+
+          tar -C "$STAGE" -czf "${DIST}/ThreatInventory-${VERSION}-${RID}.tar.gz" .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.rid }}
+          path: dist/ThreatInventory-*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [prepare, package]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ThreatInventory-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<EOF
+          Framework-dependent binaries for Windows and Ubuntu/Linux targeting .NET 10 LTS.
+          Install the [ASP.NET Core Runtime 10.0](https://dotnet.microsoft.com/download/dotnet/10.0) on the target host before running the worker or CLI.
+
+          ### Assets
+          - **Windows (x64 / arm64):** \`ThreatInventory-${VERSION}-win-x64.zip\`, \`ThreatInventory-${VERSION}-win-arm64.zip\` — extract and run \`.\scripts\windows\Install-ThreatInventory.ps1 -WorkerPublishPath .\worker -CliPublishPath .\cli\` from an elevated 64-bit PowerShell prompt.
+          - **Ubuntu / Linux (x64 / arm64):** \`ThreatInventory-${VERSION}-linux-x64.tar.gz\`, \`ThreatInventory-${VERSION}-linux-arm64.tar.gz\` — extract to run \`./worker/ThreatInventory.Worker\` (supports systemd) and \`./cli/threatinv\`. Note: Linux software discovery is not yet implemented; intelligence evaluation, SMTP alerting, MCP, and CLI control are supported.
+          - **Checksums:** \`SHA256SUMS.txt\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --title "ThreatInventory ${TAG}" --notes-file release-notes.md
+          else
+            ARGS=(--verify-tag --title "ThreatInventory ${TAG}" --notes-file release-notes.md --generate-notes)
+            if [ "$PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" dist/* "${ARGS[@]}"
+          fi

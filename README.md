@@ -244,11 +244,30 @@ which the worker needs even when MCP is not configured. Verify that
 `dotnet --list-runtimes` lists both `Microsoft.NETCore.App 10.0.x` and
 `Microsoft.AspNetCore.App 10.0.x` for the worker's architecture.
 
+## Releases
+
+Prebuilt framework-dependent archives for Windows (`win-x64`, `win-arm64`) and
+Ubuntu/Linux (`linux-x64`, `linux-arm64`) are published on
+[GitHub Releases](https://github.com/frederik256/ThreatInventory/releases) with a
+`SHA256SUMS.txt` manifest. Pushing a semantic version tag (`vX.Y.Z`) runs the
+`Release` GitHub Actions workflow to package the worker, `threatinv` CLI,
+documentation, and Windows installer script on `windows-latest` and
+`ubuntu-latest`.
+
+- **Windows:** Extract `ThreatInventory-<version>-win-<arch>.zip` and run the
+  bundled installer from an elevated 64-bit PowerShell session:
+  `.\scripts\windows\Install-ThreatInventory.ps1 -WorkerPublishPath .\worker -CliPublishPath .\cli`.
+- **Ubuntu / Linux:** Extract `ThreatInventory-<version>-linux-<arch>.tar.gz` and
+  run `./worker/ThreatInventory.Worker` (directly or under systemd) alongside
+  `./cli/threatinv`.
+
 ## Install as a Windows service
 
-Publish the worker and CLI from the repo with the .NET 10 SDK, then run the
-installer from an elevated 64-bit PowerShell session on the Windows host.
-Use the host's RID (these commands show x64). Deploy only trusted publish output.
+Download a Windows release archive (which already contains `worker`, `cli`, and
+`scripts\windows\Install-ThreatInventory.ps1`), or publish the worker and CLI
+from the repo with the .NET 10 SDK, then run the installer from an elevated
+64-bit PowerShell session on the Windows host. Use the host's RID (these
+commands show x64). Deploy only trusted publish output.
 
 ```powershell
 dotnet publish src/ThreatInventory.Worker -c Release -r win-x64 --self-contained false -o .\publish\worker
