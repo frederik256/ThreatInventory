@@ -1,3 +1,4 @@
+using System.Globalization;
 using ThreatInventory.Core;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Intelligence;
@@ -22,6 +23,17 @@ public sealed class McpUpdateToolsTests
     public async Task ListUpdatesRedactsLocalMachineFqdn()
     {
         var tools = CreateTools(new("app", $"Editor ({Environment.MachineName}.example.com)", "1.0"));
+        Assert.Null(Assert.Single((await tools.ListUpdatesAsync()).Updates).ProductName);
+    }
+
+    [Theory]
+    [InlineData("Editor({0})")]
+    [InlineData("Editor({0}.example.com)")]
+    [InlineData("Editor [corp.example.local]")]
+    [InlineData("Editor(192.0.2.1)")]
+    public async Task ListUpdatesRedactsPrivateProductLabelsInsideDelimiters(string product)
+    {
+        var tools = CreateTools(new("app", string.Format(CultureInfo.InvariantCulture, product, Environment.MachineName), "1.0"));
         Assert.Null(Assert.Single((await tools.ListUpdatesAsync()).Updates).ProductName);
     }
 

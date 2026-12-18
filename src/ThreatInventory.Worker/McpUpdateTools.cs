@@ -127,17 +127,15 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
 
     private static string? PublicProduct(string name)
     {
-        if (name.Length > 128 || !ProductPattern().IsMatch(name))
+        if (name.Length > 128 || ProductLabelPattern().Matches(name).Any(match => IsPrivateLabel(match.Value)) ||
+            !ProductPattern().IsMatch(name))
             return null;
-        var words = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (words.Any(IsPrivateProductWord))
-            return null;
-        return string.Join(' ', words);
+        return string.Join(' ', name.Split(' ', StringSplitOptions.RemoveEmptyEntries));
     }
 
-    private static bool IsPrivateProductWord(string word)
+    private static bool IsPrivateLabel(string word)
     {
-        var label = word.Trim('(', ')', '.');
+        var label = word.Trim('.');
         var machine = Environment.MachineName;
         if (label.Equals(machine, StringComparison.OrdinalIgnoreCase) ||
             label.StartsWith(machine + ".", StringComparison.OrdinalIgnoreCase) ||
@@ -161,7 +159,7 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
 
     private static string? PublicVersion(string? value) =>
         value is { Length: > 0 and <= 64 } && VersionPattern().IsMatch(value) &&
-        !value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(IsPrivateProductWord) ? value : null;
+        !value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(IsPrivateLabel) ? value : null;
 
     private static Uri? PublicAdvisory(Uri? url)
     {
@@ -211,6 +209,9 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
 
     [GeneratedRegex(@"\A[\p{L}\p{N}.][\p{L}\p{N} .()+_-]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex ProductPattern();
+
+    [GeneratedRegex(@"[\p{L}\p{N}_.-]+", RegexOptions.CultureInvariant)]
+    private static partial Regex ProductLabelPattern();
 
     [GeneratedRegex(@"\A[vV]?[0-9][0-9A-Za-z.+_-]*(?: +[0-9A-Za-z][0-9A-Za-z.+_-]*)*\z", RegexOptions.CultureInvariant)]
     private static partial Regex VersionPattern();
