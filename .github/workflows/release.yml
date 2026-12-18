@@ -246,7 +246,11 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
             if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ]; then
-              gh release edit "$TAG" --draft=false
+              EDIT_ARGS=(--draft=false)
+              if [ "$PRERELEASE" = "true" ]; then
+                EDIT_ARGS+=(--prerelease)
+              fi
+              gh release edit "$TAG" "${EDIT_ARGS[@]}"
             fi
           else
             ARGS=(--verify-tag --title "ThreatInventory ${TAG}" --notes-file release-notes.md --generate-notes)
