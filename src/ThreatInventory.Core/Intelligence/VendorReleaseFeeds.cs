@@ -10,6 +10,7 @@ public abstract class VendorReleaseFeed(FeedHttpClient http, string name, string
     : IVendorReleaseFeed
 {
     public string Name => name;
+    internal IReadOnlyList<string> SupportedProducts => products;
 
     public async Task<IntelligenceFeedResult> QueryAsync(IReadOnlyList<InstalledApp> apps, FeedCacheEntry? cache,
         CancellationToken cancellationToken = default)

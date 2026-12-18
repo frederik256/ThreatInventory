@@ -227,6 +227,41 @@ public sealed class ProductCatalogTests
         Assert.Equal(finding.Id, Assert.Single(store.State.Snoozes).FindingId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnavailableChromeFeedDoesNotBlockResolutionForAnUnrelatedProduct(bool installChrome)
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        using var http = new FeedHttpClient(new HttpClient(new Handler(request =>
+            request.RequestUri!.Host == "endoflife.date"
+                ? new(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"result":[{"name":"widgetforge","releases":[{"name":"2","latest":{"name":"2.0"}}]},
+                                   {"name":"chrome","releases":[{"name":"2","latest":{"name":"2.0"}}]}]}
+                        """)
+                }
+                : new(HttpStatusCode.ServiceUnavailable))), settings, time);
+        var apps = new List<InstalledApp> { new("widget", "WidgetForge", "1.0") };
+        if (installChrome)
+            apps.Add(new("chrome", "Google Chrome", "1.0") { Vendor = "Google" });
+        var store = new Store { State = new() { Apps = apps } };
+        var engine = new IntelligenceEngine(store, [new ChromeReleaseFeed(http, settings),
+            new EndOfLifeFeed(http, settings, time)], time, NullLogger<IntelligenceEngine>.Instance);
+        await engine.RunAsync();
+        Assert.Equal(apps.Count, store.State.Findings.Count);
+        Assert.All(store.State.Findings, finding => Assert.Equal(FindingStatus.Active, finding.Status));
+        store.State = store.State with { Apps = apps.Select(app => app with { InstalledVersion = "2.0" }).ToArray() };
+
+        await engine.RunAsync();
+
+        Assert.Equal(FindingStatus.Resolved, Assert.Single(store.State.Findings, finding => finding.AppId == "widget").Status);
+        if (installChrome)
+            Assert.Equal(FindingStatus.Active, Assert.Single(store.State.Findings, finding => finding.AppId == "chrome").Status);
+    }
+
     [Fact]
     public async Task WingetAliasesBridgeToCachedLifecycleProductsAndOfflineFallback()
     {
