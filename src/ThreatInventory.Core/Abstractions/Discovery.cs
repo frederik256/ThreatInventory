@@ -30,8 +30,15 @@ public interface IReportingFileSystemScanner : ISnapshotFileSystemScanner
         Action? fileProcessed, CancellationToken cancellationToken);
 }
 
+public interface IAppFirstFileSystemScanner : IReportingFileSystemScanner
+{
+    Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyCollection<string> registeredRoots,
+        Action? fileProcessed, CancellationToken cancellationToken);
+}
+
 public sealed record FileSystemSnapshot(IReadOnlyList<InstalledApp> Apps, IReadOnlyList<string> UnreadablePaths)
 {
+    public IReadOnlyCollection<string> PrunedPaths { get; init; } = [];
     public IReadOnlyDictionary<string, BinaryFingerprint> Fingerprints { get; init; } =
         new Dictionary<string, BinaryFingerprint>();
 }

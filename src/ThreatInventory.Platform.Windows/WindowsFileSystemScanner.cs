@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
@@ -54,7 +55,7 @@ internal sealed class ScanFileSystem : IScanFileSystem
 }
 
 internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVersionInfoReader reader,
-    ILogger<WindowsFileSystemScanner> logger) : IReportingFileSystemScanner
+    ILogger<WindowsFileSystemScanner> logger) : IAppFirstFileSystemScanner
 {
     private const int MaxDirectoryDepth = 256;
     private const int MaxHashBytes = 64 * 1024;
@@ -66,20 +67,27 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
     public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
         CancellationToken cancellationToken) => ScanSnapshotAsync(options, null, cancellationToken);
 
+    public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
+        Action? fileProcessed, CancellationToken cancellationToken) =>
+        ScanSnapshotAsync(options, [], fileProcessed, cancellationToken);
+
     public async Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
-        Action? fileProcessed, CancellationToken cancellationToken)
+        IReadOnlyCollection<string> registeredRoots, Action? fileProcessed, CancellationToken cancellationToken)
     {
         var policy = new ScanPaths(options);
+        var identified = registeredRoots.ToHashSet(ScanPaths.Comparer);
         var targets = options.ScanRoots.Select(Path.GetFullPath).Select(Path.TrimEndingDirectorySeparator)
-            .Where(policy.IsInScope).Distinct(ScanPaths.Comparer).OrderBy(path => path.Length).ToArray();
+            .Where(path => policy.IsInScope(path) && !IsRegistered(path))
+            .ToHashSet(ScanPaths.Comparer);
         var roots = new List<string>();
-        foreach (var target in targets)
+        foreach (var target in targets.OrderBy(path => path.Length))
             if (!roots.Any(root => ScanPaths.Contains(root, target)))
                 roots.Add(target);
 
         var apps = new ConcurrentBag<InstalledApp>();
         var fingerprints = new ConcurrentDictionary<string, BinaryFingerprint>(StringComparer.Ordinal);
         var unreadable = new ConcurrentBag<string>();
+        var pruned = new ConcurrentBag<string>();
         void Inaccessible(string path, Exception? exception = null)
         {
             unreadable.Add(path);
@@ -87,148 +95,193 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                 exception?.GetType().Name ?? "DirectoryDepthLimit");
         }
 
-        await Task.WhenAll(roots.GroupBy(fileSystem.Volume, ScanPaths.Comparer).Select(group => Task.Run(async () =>
+        await Task.WhenAll(roots.GroupBy(fileSystem.Volume, ScanPaths.Comparer).Select(group =>
         {
-            using var gate = new SemaphoreSlim(options.MaxConcurrencyPerDisk);
-            var files = group.SelectMany(root => EnumerateFiles(root, policy, options, gate, Inaccessible,
-                cancellationToken));
-            await Parallel.ForEachAsync(files, new ParallelOptions
+            var work = Channel.CreateUnbounded<ScanTarget>();
+            var pending = 0;
+            foreach (var root in group)
+            {
+                work.Writer.TryWrite(new ScanTarget(root, root, 0));
+                pending++;
+            }
+            return Parallel.ForEachAsync(work.Reader.ReadAllAsync(), new ParallelOptions
             {
                 MaxDegreeOfParallelism = options.MaxConcurrencyPerDisk, CancellationToken = cancellationToken
-            }, async (path, token) =>
+            }, (target, token) =>
             {
-                await gate.WaitAsync(token);
                 try
                 {
                     using var priority = BackgroundThreadPriority.Enter();
-                    using var file = fileSystem.Open(path);
-                    if (reader.Read(file, options.MaxPeHeaderReadBytes) is not { } info ||
-                        (info.ProductVersion ?? info.FileVersion) is not { } version)
-                        return;
-                    var name = info.ProductName ?? Path.GetFileNameWithoutExtension(path);
-                    if (string.IsNullOrWhiteSpace(name))
-                        name = Path.GetFileName(path);
-                    var evidence = new[] { info.ProductVersion, info.FileVersion }.OfType<string>()
-                        .Distinct(StringComparer.Ordinal).Select(item => new VersionEvidence(DiscoverySource.FileSystem, item)
-                        { Location = path, IsFileVersion = item != info.ProductVersion }).ToArray();
-                    var size = file.Length;
-                    var modified = fileSystem.GetLastWriteTimeUtc(path);
-                    string? hash = null;
-                    if (size <= Math.Min(MaxHashBytes, options.MaxPeHeaderReadBytes))
-                    {
-                        file.Position = 0;
-                        var bytes = new byte[(int)size];
-                        file.ReadExactly(bytes);
-                        hash = Convert.ToHexStringLower(MD5.HashData(bytes));
-                    }
-                    fingerprints[path] = new BinaryFingerprint(size, modified, hash);
-                    apps.Add(new InstalledApp(path, name, version)
-                    {
-                        Vendor = info.Vendor, Signer = info.Signer, InstallDirectory = Path.GetDirectoryName(path),
-                        Evidence = evidence
-                    });
+                    if ((target.Parent is null ? Inspect(target, token, out _) : target) is { } directory)
+                        Visit(directory, token, Schedule);
                 }
-                catch (Exception ex) when (IsMissing(ex)) { }
-                catch (Exception ex) when (IsInaccessible(ex)) { Inaccessible(path, ex); }
                 finally
                 {
-                    gate.Release();
-                    fileProcessed?.Invoke();
+                    if (Interlocked.Decrement(ref pending) == 0)
+                        work.Writer.Complete();
+                }
+                return ValueTask.CompletedTask;
+
+                void Schedule(ScanTarget child)
+                {
+                    if (Interlocked.Increment(ref pending) <= options.MaxConcurrencyPerDisk * 2L)
+                        work.Writer.TryWrite(child);
+                    else
+                    {
+                        Interlocked.Decrement(ref pending);
+                        Visit(child, token, Schedule);
+                    }
                 }
             });
-        }, cancellationToken)));
-        return new FileSystemSnapshot(apps.ToArray(), unreadable.ToArray()) { Fingerprints = fingerprints };
-    }
-
-    private IEnumerable<string> EnumerateFiles(string root, ScanPaths policy, DiscoveryOptions options,
-        SemaphoreSlim gate, Action<string, Exception?> inaccessible, CancellationToken token)
-    {
-        var active = new HashSet<string>(ScanPaths.Comparer);
-        using var paths = Visit(root, root, 0).GetEnumerator();
-        while (true)
+        }));
+        return new FileSystemSnapshot(apps.ToArray(), unreadable.ToArray())
         {
-            string? path;
-            gate.Wait(token);
-            try
-            {
-                using var priority = BackgroundThreadPriority.Enter();
-                path = paths.MoveNext() ? paths.Current : null;
-            }
-            finally { gate.Release(); }
-            if (path is null)
-                yield break;
-            yield return path;
+            Fingerprints = fingerprints,
+            PrunedPaths = registeredRoots.Concat(pruned).ToArray()
+        };
+
+        bool IsRegistered(string path)
+        {
+            for (var ancestor = path; ancestor is not null && identified.Count > 0;
+                ancestor = Path.GetDirectoryName(ancestor))
+                if (identified.Contains(ancestor))
+                    return true;
+            return false;
         }
 
-        IEnumerable<string> Visit(string path, string physicalPath, int depth)
+        ScanTarget? Inspect(ScanTarget target, CancellationToken token, out bool match, bool probe = true)
         {
+            match = false;
+            var (path, physicalPath, depth, _) = target;
             token.ThrowIfCancellationRequested();
             if (policy.IsExcluded(path) ||
                 (!ScanPaths.Comparer.Equals(path, physicalPath) && policy.IsExcluded(physicalPath)))
-                yield break;
-            FileAttributes attributes;
+                return null;
+            if (identified.Contains(path))
+                return null;
+            if (identified.Contains(physicalPath))
+            {
+                pruned.Add(path);
+                return null;
+            }
             try
             {
                 if (depth == 0 && options.SkipReparsePoints && HasReparseParent(path))
-                    yield break;
-                attributes = fileSystem.Attributes(path);
+                    return null;
+                var attributes = fileSystem.Attributes(path);
                 if (attributes.HasFlag(FileAttributes.ReparsePoint))
                 {
                     if (options.SkipReparsePoints || !attributes.HasFlag(FileAttributes.Directory))
-                        yield break;
+                        return null;
                     physicalPath = fileSystem.ResolveDirectoryLink(path) ?? physicalPath;
                     if (policy.IsExcluded(physicalPath))
-                        yield break;
+                        return null;
+                    if (IsRegistered(physicalPath))
+                    {
+                        pruned.Add(path);
+                        return null;
+                    }
                 }
+                if (attributes.HasFlag(FileAttributes.Directory))
+                    return target with { PhysicalPath = physicalPath };
             }
-            catch (Exception ex) when (IsMissing(ex)) { yield break; }
-            catch (Exception ex) when (IsInaccessible(ex)) { inaccessible(path, ex); yield break; }
-            if (!attributes.HasFlag(FileAttributes.Directory))
-            {
-                if (ScanPaths.IsProgramFile(path))
-                    yield return path;
-                yield break;
-            }
+            catch (Exception ex) when (IsMissing(ex)) { return null; }
+            catch (Exception ex) when (IsInaccessible(ex)) { Inaccessible(path, ex); return null; }
+            match = probe && ScanPaths.IsProgramFile(path) && Probe(path);
+            return null;
+        }
+
+        void Visit(ScanTarget directory, CancellationToken token, Action<ScanTarget> schedule)
+        {
+            var (path, physicalPath, depth, parent) = directory;
+            token.ThrowIfCancellationRequested();
             if (depth == MaxDirectoryDepth)
             {
-                inaccessible(path, null);
-                yield break;
+                Inaccessible(path);
+                return;
             }
-            if (!active.Add(physicalPath))
-                yield break;
-            IEnumerator<string> entries;
-            try { entries = fileSystem.Entries(path).GetEnumerator(); }
-            catch (Exception ex) when (IsMissing(ex)) { active.Remove(physicalPath); yield break; }
-            catch (Exception ex) when (IsInaccessible(ex))
-            {
-                active.Remove(physicalPath);
-                inaccessible(path, ex);
-                yield break;
-            }
+            for (var ancestor = parent; ancestor is not null; ancestor = ancestor.Parent)
+                if (ScanPaths.Comparer.Equals(physicalPath, ancestor.PhysicalPath))
+                    return;
+
+            var entries = new List<string>();
             try
             {
-                while (true)
+                foreach (var entry in fileSystem.Entries(path))
                 {
-                    string entry;
-                    try
-                    {
-                        if (!entries.MoveNext())
-                            break;
-                        entry = entries.Current;
-                    }
-                    catch (Exception ex) when (IsMissing(ex)) { break; }
-                    catch (Exception ex) when (IsInaccessible(ex)) { inaccessible(path, ex); break; }
-                    foreach (var file in Visit(entry, Path.Combine(physicalPath, Path.GetFileName(entry)), depth + 1))
-                        yield return file;
+                    token.ThrowIfCancellationRequested();
+                    entries.Add(entry);
                 }
             }
-            finally
+            catch (Exception ex) when (IsMissing(ex)) { }
+            catch (Exception ex) when (IsInaccessible(ex)) { Inaccessible(path, ex); }
+
+            var folderName = Path.GetFileName(path);
+            var children = new List<ScanTarget>();
+            var canPrune = !targets.Contains(path);
+            var foundAnchor = false;
+            foreach (var entry in entries.OrderBy(ProbeOrder).ThenBy(entry => entry, StringComparer.Ordinal))
             {
-                entries.Dispose();
-                active.Remove(physicalPath);
+                var child = new ScanTarget(entry, Path.Combine(physicalPath, Path.GetFileName(entry)), depth + 1, directory);
+                if (Inspect(child, token, out var match, probe: !foundAnchor) is { } subdirectory)
+                    children.Add(subdirectory);
+                if (match)
+                {
+                    foundAnchor = true;
+                    if (canPrune)
+                    {
+                        pruned.Add(path);
+                        return;
+                    }
+                }
             }
+            foreach (var child in children)
+                schedule(child);
+
+            int ProbeOrder(string entry) => Path.GetExtension(entry).Equals(".exe", StringComparison.OrdinalIgnoreCase)
+                ? (string.Equals(Path.GetFileNameWithoutExtension(entry), folderName, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                : ScanPaths.IsProgramFile(entry) ? 2 : 3;
+        }
+
+        bool Probe(string path)
+        {
+            try
+            {
+                using var file = fileSystem.Open(path);
+                if (reader.Read(file, options.MaxPeHeaderReadBytes) is not { } info ||
+                    (info.ProductVersion ?? info.FileVersion) is not { } version)
+                    return false;
+                var name = info.ProductName ?? Path.GetFileNameWithoutExtension(path);
+                if (string.IsNullOrWhiteSpace(name))
+                    name = Path.GetFileName(path);
+                var evidence = new[] { info.ProductVersion, info.FileVersion }.OfType<string>()
+                    .Distinct(StringComparer.Ordinal).Select(item => new VersionEvidence(DiscoverySource.FileSystem, item)
+                    { Location = path, IsFileVersion = item != info.ProductVersion }).ToArray();
+                var size = file.Length;
+                var modified = fileSystem.GetLastWriteTimeUtc(path);
+                string? hash = null;
+                if (size <= Math.Min(MaxHashBytes, options.MaxPeHeaderReadBytes))
+                {
+                    file.Position = 0;
+                    var bytes = new byte[(int)size];
+                    file.ReadExactly(bytes);
+                    hash = Convert.ToHexStringLower(MD5.HashData(bytes));
+                }
+                fingerprints[path] = new BinaryFingerprint(size, modified, hash);
+                apps.Add(new InstalledApp(path, name, version)
+                {
+                    Vendor = info.Vendor, Signer = info.Signer, InstallDirectory = Path.GetDirectoryName(path),
+                    Evidence = evidence
+                });
+                return true;
+            }
+            catch (Exception ex) when (IsMissing(ex)) { return false; }
+            catch (Exception ex) when (IsInaccessible(ex)) { Inaccessible(path, ex); return false; }
+            finally { fileProcessed?.Invoke(); }
         }
     }
+
+    private sealed record ScanTarget(string Path, string PhysicalPath, int Depth, ScanTarget? Parent = null);
 
     private bool HasReparseParent(string path)
     {

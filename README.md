@@ -32,7 +32,7 @@ drive, not all fixed drives, or `/` on Linux),
 MCP, and local control. Windows discovery runs at startup and on
 `Schedule:FullDiscoveryInterval` (default: one day), or on demand with
 `threatinv scan --target discovery`. Each scan compares the registry, MSIX, winget, and
-discovered program binaries with the previous manifest in `state.json` to
+filesystem-discovered application anchors with the previous manifest in `state.json` to
 reconcile additions, changes, and removals. Inventory and manifest are saved
 together atomically, so the next scan can detect changes made while the service
 was stopped. The first scan establishes a baseline; a missing or invalid
@@ -47,20 +47,29 @@ including roots on different drives if needed. The system Windows directory is
 excluded, and you can add `Discovery:ExcludePaths` and `Discovery:ExcludeGlobs`.
 Scans run concurrently across volumes, with up to four concurrent operations
 per volume by default (`Discovery:MaxConcurrencyPerDisk`). Filesystem discovery
-only opens Windows program binaries (`.exe`, `.dll`, `.sys`, `.ocx`, `.scr`,
-`.cpl`, `.drv`, and `.efi`, case-insensitive), and caps metadata reads with
-`Discovery:MaxPeHeaderReadBytes`. The manifest records binary paths, sizes, UTC
-modification times, and MD5 hashes for binaries no larger than 64 KiB or the
-configured read cap, whichever is smaller. These hashes are for change detection
-only, not security verification. Older manifests remain readable; existing
-SHA-256 hashes are ignored, and MD5 hashes are recorded as eligible binaries are
-scanned again. Reparse points are skipped by default as the scanner traverses
-each directory.
+skips known application install folders reported by Registry, MSIX (Store), or
+winget when an install location is available. In other folders it probes
+top-level `.exe` files first, preferring one whose name matches the folder, then
+falls back to other supported binaries (`.dll`, `.sys`, `.ocx`, `.scr`, `.cpl`,
+`.drv`, and `.efi`, case-insensitive). The first binary with usable PE version
+metadata identifies the application; the scanner uses the product name or
+filename and stops scanning that folder and its subfolders. When no binary
+identifies an app, the scanner continues into the subfolders. Configured scan
+roots are not pruned when a top-level binary identifies an app.
+
+The manifest records the single filesystem anchor's path, size, UTC modification
+time, and MD5 hash if it is no larger than 64 KiB or the configured read cap,
+whichever is smaller. Each scan checks the anchor again to detect updates or
+removals; changes confined to other files in a pruned folder are not tracked.
+`Discovery:MaxPeHeaderReadBytes` caps metadata reads. MD5 hashes are for change
+detection only, not security verification, and older manifests remain readable.
+Reparse points are skipped by default as the scanner traverses each directory.
 Discovery uses the service identity's read permissions, skips unreadable paths,
 and does not elevate itself. It does not implement Windows backup-mode reads;
 granting `SeBackupPrivilege` is not supported or required.
 `HKCU` is the service identity's hive. MSIX discovery requires access to the
-all-users inventory; a denied query is not treated as an uninstall. Winget is optional.
+all-users inventory; a denied query is not treated as an uninstall. Winget is
+optional, and `winget list` does not currently report install locations.
 PE metadata and embedded signer names are inventory hints,
 not signature validation. Unavailable sources retain their previous evidence until
 a successful scan can confirm a removal.

@@ -78,7 +78,19 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         }));
         run?.CompletePhase(0);
         FileSystemSnapshot? files = null;
-        if (run is not null && _scanner is IReportingFileSystemScanner reporting)
+        if (_scanner is IAppFirstFileSystemScanner appFirst)
+        {
+            var registeredRoots = registered
+                .Where(result => result.Source is DiscoverySource.Registry or DiscoverySource.Msix or DiscoverySource.Winget)
+                .SelectMany(result => result.Apps ?? [])
+                .Select(app => InstallRoot(app.InstallDirectory)).OfType<string>()
+                .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
+                .ToArray();
+            run?.StartPhase(1, null);
+            files = await appFirst.ScanSnapshotAsync(options.Value.Discovery, registeredRoots,
+                run is null ? null : () => run.Advance(1), token);
+        }
+        else if (run is not null && _scanner is IReportingFileSystemScanner reporting)
         {
             run.StartPhase(1, null);
             files = await reporting.ScanSnapshotAsync(options.Value.Discovery, () => run.Advance(1), token);
@@ -112,6 +124,9 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             var completed = clock.GetUtcNow();
             var previous = state.DiscoveryManifest ?? new ScanManifest();
             var unreadablePaths = files?.UnreadablePaths ?? [];
+            var unreadableExactPaths = unreadablePaths.ToHashSet(StringComparer.Ordinal);
+            var prunedPaths = (files?.PrunedPaths ?? [])
+                .ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             string[] caseAmbiguousPaths = [];
             if (OperatingSystem.IsWindows() && unreadablePaths.Count > 0)
             {
@@ -124,9 +139,21 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
                     Contains(unreadable, path, StringComparison.Ordinal))).ToArray();
             }
 
-            bool FileWasNotCovered(string path) => files is null ||
-                unreadablePaths.Any(unreadable => Contains(unreadable, path, StringComparison.Ordinal)) ||
-                caseAmbiguousPaths.Any(unreadable => Contains(unreadable, path, StringComparison.OrdinalIgnoreCase));
+            bool FileWasNotCovered(string path)
+            {
+                if (files is null)
+                    return true;
+                if (unreadableExactPaths.Contains(path) || caseAmbiguousPaths.Contains(path, StringComparer.OrdinalIgnoreCase))
+                    return true;
+                if (!unreadablePaths.Any(unreadable => Contains(unreadable, path, StringComparison.Ordinal)) &&
+                    !caseAmbiguousPaths.Any(unreadable => Contains(unreadable, path, StringComparison.OrdinalIgnoreCase)))
+                    return false;
+                for (var parent = Path.GetDirectoryName(path); parent is not null && prunedPaths.Count > 0;
+                    parent = Path.GetDirectoryName(parent))
+                    if (prunedPaths.Contains(parent))
+                        return false;
+                return true;
+            }
 
             bool IsCovered(ScanManifestEntry entry) => entry.Source == DiscoverySource.FileSystem
                 ? !FileWasNotCovered(entry.KeyId) : !unavailable.Contains(entry.Source);
