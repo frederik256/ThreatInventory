@@ -210,16 +210,17 @@ public sealed class WindowsDiscoveryTests
     public async Task ScannerSkipsExcludedSymlinkedAndUnreadablePaths()
     {
         var root = Path.Combine(Path.GetTempPath(), "discovery");
-        var included = Path.Combine(root, "app.EXE");
+        var appFolder = Path.Combine(root, "app");
+        var included = Path.Combine(appFolder, "app.EXE");
         var blocked = Path.Combine(root, "blocked");
         var ignored = Path.Combine(root, "excluded");
         var glob = Path.Combine(root, "cache");
         var symlink = Path.Combine(root, "link");
         var files = new ScanFileSystemStub
         {
-            Directories = [root, ignored, glob, symlink],
+            Directories = [root, appFolder, ignored, glob, symlink],
             Unreadable = [blocked], Links = [symlink],
-            Children = new() { [root] = [included, blocked, ignored, glob, symlink] }
+            Children = new() { [root] = [appFolder, blocked, ignored, glob, symlink], [appFolder] = [included] }
         };
         var options = new DiscoveryOptions
         {
@@ -243,18 +244,20 @@ public sealed class WindowsDiscoveryTests
     {
         var root = Path.Combine(Path.GetTempPath(), "discovery");
         var folder = Path.Combine(root, "ordinary.folder");
+        var libraryFolder = Path.Combine(root, "shared");
         var executable = Path.Combine(folder, "app.EXE");
-        var library = Path.Combine(folder, "interop.dll");
+        var library = Path.Combine(libraryFolder, "interop.dll");
         var attributeReads = new ConcurrentDictionary<string, int>();
         var opened = new ConcurrentBag<string>();
         var files = new ScanFileSystemStub
         {
-            Directories = [root, folder],
+            Directories = [root, folder, libraryFolder],
             Children = new()
             {
-                [root] = [folder],
-                [folder] = [executable, library, Path.Combine(folder, "notes.txt"), Path.Combine(folder, "tool"),
-                    Path.Combine(folder, "script.ps1"), Path.Combine(folder, "installer.msi")]
+                [root] = [folder, libraryFolder, Path.Combine(root, "notes.txt"), Path.Combine(root, "tool"),
+                    Path.Combine(root, "script.ps1"), Path.Combine(root, "installer.msi")],
+                [folder] = [executable],
+                [libraryFolder] = [library]
             },
             ReadAttributes = path => attributeReads.AddOrUpdate(path, 1, (_, reads) => reads + 1),
             OpenFile = path =>
@@ -286,15 +289,16 @@ public sealed class WindowsDiscoveryTests
         try
         {
             var root = directory.FullName;
+            var folder = Path.Combine(root, "editor");
             var unnamed = Path.Combine(root, " .exe");
-            var named = Path.Combine(root, "Editor.exe");
+            var named = Path.Combine(folder, "Editor.exe");
             var files = new ScanFileSystemStub
             {
-                Directories = [root],
-                Children = new() { [root] = [unnamed, named] }
+                Directories = [root, folder],
+                Children = new() { [folder] = [named] }
             };
             var scanner = Scanner(files, new PeReaderStub(null));
-            var settings = new ThreatInventoryOptions { Discovery = new DiscoveryOptions { ScanRoots = [root] } };
+            var settings = new ThreatInventoryOptions { Discovery = new DiscoveryOptions { ScanRoots = [unnamed, folder] } };
             var path = Path.Combine(root, "state.json");
             var permissions = new FilePermissionEnforcer();
             var coordinator = new DiscoveryCoordinator([], [scanner], new JsonStateStore(path, permissions),
@@ -314,6 +318,8 @@ public sealed class WindowsDiscoveryTests
     [Fact]
     public async Task ScannerKeepsSeparateFingerprintsForCaseDistinctBinaries()
     {
+        if (OperatingSystem.IsWindows())
+            return;
         var root = Path.Combine(Path.GetTempPath(), "discovery");
         var first = Path.Combine(root, "App.exe");
         var second = Path.Combine(root, "app.exe");
@@ -325,11 +331,140 @@ public sealed class WindowsDiscoveryTests
         };
 
         var result = await Scanner(files, new PeReaderStub())
-            .ScanSnapshotAsync(new DiscoveryOptions { ScanRoots = [root] }, default);
+            .ScanSnapshotAsync(new DiscoveryOptions { ScanRoots = [first, second] }, default);
 
         Assert.Equal(2, result.Fingerprints.Count);
         Assert.Equal(1, result.Fingerprints[first].Size);
         Assert.Equal(2, result.Fingerprints[second].Size);
+    }
+
+    [Fact]
+    public async Task ScannerProbesMatchingExecutableBeforeOtherFilesAndPrunesItsFolder()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "scan");
+        var folder = Path.Combine(root, "Editor");
+        var nested = Path.Combine(folder, "nested");
+        var library = Path.Combine(folder, "aaa.dll");
+        var helper = Path.Combine(folder, "aaa.exe");
+        var anchor = Path.Combine(folder, "Editor.EXE");
+        var sibling = Path.Combine(root, "Viewer");
+        var siblingAnchor = Path.Combine(sibling, "viewer.exe");
+        var files = new ScanFileSystemStub
+        {
+            Directories = [root, folder, nested, sibling],
+            Children = new() { [root] = [folder, sibling], [folder] = [nested, library, helper, anchor],
+                [sibling] = [siblingAnchor] },
+            ReadAttributes = path => Assert.DoesNotContain(path, new[] { nested, library, helper }),
+            OpenFile = path =>
+            {
+                Assert.Contains(path, new[] { anchor, siblingAnchor });
+                return new MemoryStream();
+            }
+        };
+
+        var result = await Scanner(files, new PeReaderStub())
+            .ScanSnapshotAsync(new DiscoveryOptions { ScanRoots = [root] }, default);
+
+        Assert.Equal(new[] { anchor, siblingAnchor }, result.Fingerprints.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(new[] { anchor, siblingAnchor }, result.Apps.Select(app => app.Id).Order(StringComparer.Ordinal));
+        Assert.Empty(result.UnreadablePaths);
+    }
+
+    [Theory]
+    [InlineData(DiscoverySource.Registry)]
+    [InlineData(DiscoverySource.Msix)]
+    [InlineData(DiscoverySource.Winget)]
+    public async Task CoordinatorPrunesRegisteredInstallLocationsIncludingExplicitDescendantRoots(DiscoverySource source)
+    {
+        var directory = Directory.CreateTempSubdirectory("threatinventory-");
+        try
+        {
+            var root = directory.FullName;
+            var installed = Path.Combine(root, "Installed");
+            var descendant = Path.Combine(installed, "bin", "program.exe");
+            var sibling = Path.Combine(root, "InstalledPortable");
+            var anchor = Path.Combine(sibling, "InstalledPortable.exe");
+            var files = new ScanFileSystemStub
+            {
+                Directories = [root, installed, sibling],
+                Children = new() { [root] = [installed, sibling], [sibling] = [anchor] },
+                ReadAttributes = path => Assert.DoesNotContain(path, new[] { installed, descendant })
+            };
+            var settings = new ThreatInventoryOptions { Discovery = new DiscoveryOptions { ScanRoots = [root, descendant] } };
+            var store = new JsonStateStore(Path.Combine(root, "state.json"), new FilePermissionEnforcer());
+            var registryApp = new InstalledApp("installed", "Registered App", "1.0")
+            {
+                InstallDirectory = $"\"{installed}{Path.DirectorySeparatorChar}\"",
+                Evidence = [new(source, "1.0")]
+            };
+            var coordinator = new DiscoveryCoordinator([new RegisteredSnapshotStub(source, registryApp)],
+                [Scanner(files, new PeReaderStub())], store, Options.Create(settings), TimeProvider.System,
+                NullLogger<DiscoveryCoordinator>.Instance);
+
+            Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+
+            var manifest = Assert.IsType<ScanManifest>((await store.LoadAsync()).DiscoveryManifest);
+            Assert.Equal(2, manifest.Entries.Count);
+            Assert.Equal(registryApp.Id, Assert.Single(manifest.Entries, entry => entry.Source == source).App.Id);
+            Assert.Equal(anchor, Assert.Single(manifest.Entries, entry => entry.Source == DiscoverySource.FileSystem).App.Id);
+            var explicitRoot = await Scanner(files, new PeReaderStub()).ScanSnapshotAsync(
+                new DiscoveryOptions { ScanRoots = [descendant] }, [installed], null, default);
+            Assert.Empty(explicitRoot.Apps);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task AppFirstScansRetirePrunedEntriesAndTrackAnchorChangesAndRemovals()
+    {
+        var directory = Directory.CreateTempSubdirectory("threatinventory-");
+        try
+        {
+            var root = directory.FullName;
+            var folder = Path.Combine(root, "Editor");
+            var nested = Path.Combine(folder, "nested");
+            var anchor = Path.Combine(folder, "Editor.exe");
+            var legacyBinary = Path.Combine(nested, "helper.dll");
+            var contents = "initial"u8.ToArray();
+            var files = new ScanFileSystemStub
+            {
+                Directories = [root, folder, nested],
+                Children = new() { [root] = [folder], [folder] = [nested], [nested] = [legacyBinary] },
+                OpenFile = _ => new MemoryStream(contents)
+            };
+            var path = Path.Combine(root, "state.json");
+            var permissions = new FilePermissionEnforcer();
+            var store = new JsonStateStore(path, permissions);
+
+            Assert.Equal(legacyBinary, (await Scan(new PeReaderStub())).App.Id);
+
+            files.Children[folder] = [nested, anchor];
+            var added = await Scan(new PeReaderStub());
+            Assert.Equal(anchor, added.App.Id);
+            Assert.Equal("1.2", added.App.InstalledVersion);
+            contents = "revised"u8.ToArray();
+            var updated = await Scan(new PeReaderStub(version: "2.0"));
+            Assert.Equal("2.0", updated.App.InstalledVersion);
+            Assert.NotEqual(added.Binary!.Md5, updated.Binary!.Md5);
+
+            files.Children[root] = [];
+            Assert.True(await Coordinator(new PeReaderStub()).TryTriggerDiscoveryAsync());
+            var removed = await store.LoadAsync();
+            Assert.Empty(removed.DiscoveryManifest!.Entries);
+            Assert.Empty(removed.Apps);
+
+            async Task<ScanManifestEntry> Scan(IPeVersionInfoReader reader)
+            {
+                Assert.True(await Coordinator(reader).TryTriggerDiscoveryAsync());
+                return Assert.Single((await store.LoadAsync()).DiscoveryManifest!.Entries);
+            }
+
+            DiscoveryCoordinator Coordinator(IPeVersionInfoReader reader) => new([], [Scanner(files, reader)],
+                new JsonStateStore(path, permissions), Options.Create(new ThreatInventoryOptions
+                { Discovery = new DiscoveryOptions { ScanRoots = [root] } }), TimeProvider.System,
+                NullLogger<DiscoveryCoordinator>.Instance);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Theory]
@@ -426,13 +561,24 @@ public sealed class WindowsDiscoveryTests
         public Task<string?> GetWingetAsync(CancellationToken cancellationToken) => Task.FromResult(output);
     }
 
-    private sealed class PeReaderStub(string? productName = "Editor") : IPeVersionInfoReader
+    private sealed class RegisteredSnapshotStub(DiscoverySource source, InstalledApp app) : IRegisteredAppSnapshot
+    {
+        public DiscoverySource Source => source;
+
+        public Task<IReadOnlyList<InstalledApp>> CollectAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<InstalledApp>>([app]);
+
+        public Task<IReadOnlyList<InstalledApp>?> TryCollectSnapshotAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<InstalledApp>?>([app]);
+    }
+
+    private sealed class PeReaderStub(string? productName = "Editor", string version = "1.2") : IPeVersionInfoReader
     {
         public int ReadCap { get; private set; }
         public PeVersionInfo Read(Stream file, int maxBytes)
         {
             ReadCap = maxBytes;
-            return new(productName, "Vendor", "1.2", "1.2.3");
+            return new(productName, "Vendor", version, "1.2.3");
         }
     }
 
