@@ -70,10 +70,27 @@ public sealed class ControlPipeServer(IOptions<ThreatInventoryOptions> options, 
             while (!token.IsCancellationRequested)
             {
                 await pipe.WaitForConnectionAsync(token);
-                try { await ServeAsync(pipe, token); }
+                try
+                {
+                    await ServeAsync(pipe, token);
+                    if (pipe.IsConnected)
+                        await WaitForPipeClientToCloseAsync(pipe, token);
+                }
                 finally { pipe.Disconnect(); }
             }
         }
+    }
+
+    private static async Task WaitForPipeClientToCloseAsync(NamedPipeServerStream pipe, CancellationToken stoppingToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        var buffer = new byte[1];
+        try
+        {
+            while (await pipe.ReadAsync(buffer, timeout.Token) != 0) { }
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
     }
 
     [SupportedOSPlatform("linux")]

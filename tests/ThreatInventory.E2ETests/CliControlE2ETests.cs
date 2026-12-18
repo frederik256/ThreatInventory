@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Net.Sockets;
 using System.Security.Principal;
 using System.Text.Json;
@@ -64,6 +65,7 @@ public sealed class CliControlE2ETests
                         discovered = await state.LoadAsync(token);
                     } while (discovered.LastDiscoveryScanUtc is null);
                     await state.SaveAsync(discovered with { Apps = seed.Apps, Findings = seed.Findings }, token);
+                    await ReadDelayedPipeResponseAsync(pipeName, token);
                 }
                 if (OperatingSystem.IsLinux())
                 {
@@ -176,6 +178,27 @@ public sealed class CliControlE2ETests
         RedirectStandardError = true,
         UseShellExecute = false
     };
+
+    private static async Task ReadDelayedPipeResponseAsync(string pipeName, CancellationToken token)
+    {
+        using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
+        await pipe.ConnectAsync(token);
+        var request = """{"command":"status"}"""u8.ToArray();
+        var header = new byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32BigEndian(header, request.Length);
+        await pipe.WriteAsync(header, token);
+        await pipe.WriteAsync(request, token);
+
+        await Task.Delay(TimeSpan.FromMilliseconds(250), token);
+
+        await pipe.ReadExactlyAsync(header, token);
+        var size = BinaryPrimitives.ReadInt32BigEndian(header);
+        Assert.InRange(size, 1, 4096);
+        var response = new byte[size];
+        await pipe.ReadExactlyAsync(response, token);
+        using var json = JsonDocument.Parse(response);
+        Assert.True(json.RootElement.GetProperty("ok").GetBoolean());
+    }
 
     private static async Task RejectOversizedRequestAsync(string socketPath, CancellationToken token)
     {
