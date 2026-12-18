@@ -59,6 +59,21 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void RejectsCollidingStoragePathsAfterResolvingDefaultsAndDotSegments()
+    {
+        var options = new ThreatInventoryOptions { DataDirectory = Path.GetTempPath() };
+        options.SecretsPath = Path.Combine(options.DataDirectory, "subdirectory", "..", "state.json");
+        var validator = new ThreatInventoryOptionsValidator();
+
+        Assert.Contains("StatePath and SecretsPath must resolve to different files.",
+            validator.Validate(null, options).Failures!);
+
+        options.SecretsPath = Path.Combine(options.DataDirectory, "STATE.JSON");
+
+        Assert.Equal(!OperatingSystem.IsWindows(), validator.Validate(null, options).Succeeded);
+    }
+
+    [Fact]
     public void ConfiguredRootsReplaceDefaultsAndStoresResolveFromDi()
     {
         var roots = new[] { Path.Combine(Path.GetTempPath(), "one"), Path.Combine(Path.GetTempPath(), "two") };

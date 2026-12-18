@@ -10,6 +10,20 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
         var errors = new List<string>();
         if (string.IsNullOrWhiteSpace(options.DataDirectory))
             errors.Add("DataDirectory must not be empty.");
+        else
+        {
+            try
+            {
+                var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (string.Equals(Path.GetFullPath(options.ResolvedStatePath), Path.GetFullPath(options.ResolvedSecretsPath),
+                    comparison))
+                    errors.Add("StatePath and SecretsPath must resolve to different files.");
+            }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                errors.Add("StatePath and SecretsPath must resolve to valid file paths.");
+            }
+        }
         if (options.Discovery.ScanRoots.Count == 0 ||
             options.Discovery.ScanRoots.Any(root => string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root)))
             errors.Add("Discovery.ScanRoots must contain fully qualified directory paths.");

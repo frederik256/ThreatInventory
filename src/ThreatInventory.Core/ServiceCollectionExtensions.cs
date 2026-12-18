@@ -39,13 +39,13 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IStateStore>(provider =>
         {
             var options = GetOptions(provider);
-            return new JsonStateStore(options.StatePath ?? Path.Combine(options.DataDirectory, "state.json"),
+            return new JsonStateStore(options.ResolvedStatePath,
                 provider.GetRequiredService<IFilePermissionEnforcer>());
         });
         services.TryAddSingleton<ISecretsStore>(provider =>
         {
             var options = GetOptions(provider);
-            return new FileSecretsStore(options.SecretsPath ?? Path.Combine(options.DataDirectory, "secrets.dat"),
+            return new FileSecretsStore(options.ResolvedSecretsPath,
                 provider.GetRequiredService<ISecretsProtector>(),
                 provider.GetRequiredService<IFilePermissionEnforcer>());
         });

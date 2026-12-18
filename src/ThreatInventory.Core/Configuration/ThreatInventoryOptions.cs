@@ -14,6 +14,9 @@ public sealed class ThreatInventoryOptions
     public SmtpOptions Smtp { get; set; } = new();
     public McpOptions Mcp { get; set; } = new();
     public ControlPipeOptions ControlPipe { get; set; } = new();
+
+    internal string ResolvedStatePath => StatePath ?? Path.Combine(DataDirectory, "state.json");
+    internal string ResolvedSecretsPath => SecretsPath ?? Path.Combine(DataDirectory, "secrets.dat");
 }
 
 public sealed class DiscoveryOptions
