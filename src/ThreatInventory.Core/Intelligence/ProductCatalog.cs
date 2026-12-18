@@ -107,6 +107,7 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
     {
         private readonly ILookup<string, Candidate> _exact;
         private readonly ILookup<string, Candidate> _tokens;
+        private readonly HashSet<string> _uncoveredNames = new(StringComparer.Ordinal);
 
         internal Lookup(IEnumerable<Product> products, IEnumerable<WingetPackage> winget)
         {
@@ -136,7 +137,10 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
                 var keys = names.Append(packageKey).SelectMany(name => byName[name]).Distinct().ToArray();
                 var key = keys is [var targetKey] ? targetKey : packageKey;
                 if (!targets.TryGetValue(key, out var target))
+                {
+                    _uncoveredNames.UnionWith(names.Append(packageKey));
                     continue;
+                }
                 var leaf = FuzzyProductMatcher.Name(package.Key[(package.Key.IndexOf('.') + 1)..]);
                 if ((target.Publishers.Length > 0 && publishers.Length > 0 &&
                      !target.Publishers.Any(publishers.Contains)) ||
@@ -170,6 +174,8 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
             if (name.Length == 0)
                 return null;
             var exact = _exact[name].ToArray();
+            if (exact.Length == 0 && _uncoveredNames.Contains(name))
+                return name;
             var candidates = exact.Length > 0 ? exact : name.Split('-').SelectMany(token => _tokens[token]).Distinct();
             var matches = candidates.Select(candidate =>
                     (Candidate: candidate, Similarity: FuzzyProductMatcher.Similarity(name, candidate.Name),

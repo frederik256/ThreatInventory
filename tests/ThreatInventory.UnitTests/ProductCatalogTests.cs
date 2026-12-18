@@ -152,8 +152,7 @@ public sealed class ProductCatalogTests
                 {
                     SourceUrl = settings.Value.Intelligence.WingetCatalogUrl,
                     Payload = """
-                        [{"Id":"Acme.Delta","Name":"Acme Delta Archive Sync","Publisher":"Acme"},
-                         {"Id":"Google.Chrome","Name":"Google Chrome Browser","Publisher":"Google"},
+                        [{"Id":"Google.Chrome","Name":"Google Chrome Browser","Publisher":"Google"},
                          {"Id":"Other.Uncovered","Name":"Uncovered Tool","Publisher":"Other"}]
                         """u8.ToArray()
                 }]
@@ -179,6 +178,19 @@ public sealed class ProductCatalogTests
         var lookup = new ProductCatalog.Lookup([], [new("Other.Uncovered", "Uncovered Tool", "Other")]);
 
         Assert.Equal("tool-uncovered", lookup.Resolve(new("app", "Tool Uncovered", "1.0") { Vendor = "Other" }));
+    }
+
+    [Fact]
+    public void ExactWinGetProductDoesNotFuzzyMatchADifferentCoveredProduct()
+    {
+        var lookup = new ProductCatalog.Lookup(
+            [new("visual-studio", ["Microsoft Visual Studio"], "Microsoft")],
+            [new("Microsoft.VisualStudioCode", "Microsoft Visual Studio Code", "microsoft")]);
+
+        var code = new InstalledApp("code", "Microsoft Visual Studio Code", "1.100.0") { Vendor = "Microsoft" };
+
+        Assert.Equal("microsoft-visual-studio-code", lookup.Resolve(code));
+        Assert.Equal("visual-studio", lookup.Resolve(code with { ProductName = "Visual Studio Microsoft" }));
     }
 
     [Fact]
