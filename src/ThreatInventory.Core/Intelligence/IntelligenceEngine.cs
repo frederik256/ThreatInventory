@@ -111,11 +111,15 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             ProductIdentity.VersionKey(previous[evaluated.Id].InstalledVersion) ? null : evaluated.InstalledVersion;
 
         var matches = results.SelectMany(result => result.Findings).Where(finding => groups.ContainsKey(finding.AppId))
-            .SelectMany(finding => groups[finding.AppId].Select(app => finding with
+            .SelectMany(finding => groups[finding.AppId].Select(app =>
             {
-                AppId = app.Id,
-                Id = FeedData.FindingKey(app.Id, finding.Type, finding.VulnerabilityId),
-                AffectedVersion = AffectedVersion(app)
+                var affectedVersion = AffectedVersion(app);
+                return finding with
+                {
+                    AppId = app.Id,
+                    Id = FeedData.FindingKey(app.Id, finding.Type, finding.VulnerabilityId, affectedVersion),
+                    AffectedVersion = affectedVersion
+                };
             }));
         var releases = results.SelectMany(result => result.Releases)
             .SelectMany(release => release.AppId is null
@@ -233,7 +237,8 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             releases.GetValueOrDefault((product, null, null));
         if (release is null || !(ProductIdentity.CompareVersions(app.InstalledVersion, release.Version) < 0))
             return null;
-        return new(FeedData.FindingKey(app.Id, FindingType.Outdated), app.Id, FindingType.Outdated, FindingSeverity.Low)
+        return new(FeedData.FindingKey(app.Id, FindingType.Outdated, affectedVersion: affectedVersion),
+            app.Id, FindingType.Outdated, FindingSeverity.Low)
         {
             AffectedVersion = affectedVersion,
             RecommendedVersion = release.Version,
