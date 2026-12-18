@@ -222,6 +222,8 @@ public sealed class CliControlE2ETests
                         await watch.WaitForExitAsync(token);
                     }
                 }
+                if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/script"))
+                    await AssertPlainWatchOnDumbTerminalAsync(socketPath, token);
                 var inventory = await RunCliAsync(null, "inventory", "--name", "fixture", "--vendor", "test", "--path", directory.FullName);
                 Assert.Contains("Application", inventory.Output);
                 Assert.Contains("CLI Fixture", inventory.Output);
@@ -347,6 +349,36 @@ public sealed class CliControlE2ETests
         RedirectStandardError = true,
         UseShellExecute = false
     };
+
+    private static async Task AssertPlainWatchOnDumbTerminalAsync(string socketPath, CancellationToken token)
+    {
+        var info = StartInfo("/usr/bin/script");
+        info.RedirectStandardInput = true;
+        info.Environment["TERM"] = "dumb";
+        info.Environment["THREATINV_TEST_SOCKET"] = socketPath;
+        foreach (var arg in new[] { "-q", "-c", "./threatinv --socket \"$THREATINV_TEST_SOCKET\" status --watch", "/dev/null" })
+            info.ArgumentList.Add(arg);
+        using var watch = Process.Start(info) ?? throw new InvalidOperationException("Could not start watch in a terminal.");
+        try
+        {
+            for (var snapshots = 0; snapshots < 2;)
+            {
+                var line = await watch.StandardOutput.ReadLineAsync(token);
+                Assert.NotNull(line);
+                Assert.DoesNotContain("Refreshing", line);
+                Assert.DoesNotContain("ThreatInventory status", line);
+                Assert.DoesNotContain('\u001b', line);
+                if (line.Contains("service", StringComparison.Ordinal))
+                    snapshots++;
+            }
+        }
+        finally
+        {
+            if (!watch.HasExited)
+                watch.Kill(entireProcessTree: true);
+            await watch.WaitForExitAsync(token);
+        }
+    }
 
     private static async Task ReadDelayedPipeResponseAsync(string pipeName, CancellationToken token)
     {

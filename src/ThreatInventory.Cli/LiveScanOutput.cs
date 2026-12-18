@@ -159,7 +159,7 @@ internal static class LiveScanOutput
     }
 
     private static bool IsInteractive(IAnsiConsole console) =>
-        !Console.IsOutputRedirected && console.Profile.Capabilities.Interactive;
+        !Console.IsOutputRedirected && console.Profile.Capabilities is { Interactive: true, Ansi: true };
 
     private static async Task<JsonElement> DataAsync(ControlPipeClient client, ControlRequest request, CancellationToken token)
     {
