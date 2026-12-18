@@ -176,7 +176,7 @@ access local rather than removing authentication.
 | `list_updates` | List actionable findings; optionally filter by `type` (`Vulnerability`, `EndOfLife`, `Outdated`, or `KEV`) and `minimumSeverity` (`Low` through `Critical`). Use `offset` and `limit` (1–100) to page. |
 | `get_update_details` | Use the opaque `findingId` from the list to retrieve one actionable finding and its public feed freshness. |
 | `trigger_scan` | Request an `intelligence` or `discovery` refresh by `kind` (default: intelligence). Returns acceptance immediately, not scan results; requests coalesce and cannot bypass cooldown or single-flight protection. Discovery requires platform support. |
-| `snooze_finding` | Acknowledge one actionable finding using its `findingId`, an ISO 8601 `untilUtc` timestamp in the next 30 days, and a `reason` of 1–256 characters. Snoozes are saved locally; reasons are not returned. |
+| `snooze_finding` | Acknowledge one actionable finding using its `findingId`, an ISO 8601 `untilUtc` timestamp in the next 30 days, and a `reason` of 1–256 characters. An omitted UTC offset means UTC. Snoozes are saved locally; reasons are not returned. |
 
 MCP never exposes full inventory, installation paths, registry keys, or host
 identity. Output is limited to update identifiers, safe product and version

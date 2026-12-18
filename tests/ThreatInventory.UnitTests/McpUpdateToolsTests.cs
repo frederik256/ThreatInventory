@@ -36,6 +36,20 @@ public sealed class McpUpdateToolsTests
         Assert.Equal(version, update.RecommendedVersion);
     }
 
+    [Theory]
+    [InlineData("2026-12-19T10:00:00")]
+    [InlineData("2026-12-19T10:00:00Z")]
+    [InlineData("2026-12-19T16:00:00+06:00")]
+    public async Task SnoozeNormalizesTimestampsToUtc(string timestamp)
+    {
+        var expected = new DateTimeOffset(2026, 12, 19, 10, 0, 0, TimeSpan.Zero);
+        var tools = CreateTools(new("app", "Editor", "1.0"), clock: new FixedClock(expected.AddDays(-1)));
+        var update = Assert.Single((await tools.ListUpdatesAsync()).Updates);
+        var result = await tools.SnoozeFindingAsync(update.FindingId, timestamp, "maintenance", CancellationToken.None);
+        Assert.Equal(expected, result.UntilUtc);
+        Assert.Equal(TimeSpan.Zero, result.UntilUtc.Offset);
+    }
+
     private static McpUpdateTools CreateTools(InstalledApp app, Finding? finding = null, TimeProvider? clock = null)
     {
         var trigger = new UnusedScanTrigger();
@@ -64,5 +78,10 @@ public sealed class McpUpdateToolsTests
     private sealed class UnusedScanTrigger : IIntelligenceScanTrigger, IDiscoveryScanTrigger
     {
         public bool TryTrigger() => throw new NotSupportedException();
+    }
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }

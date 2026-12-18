@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Security.Cryptography;
@@ -66,19 +67,21 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
         };
 
     [McpServerTool(Name = "snooze_finding", Destructive = false, OpenWorld = false, UseStructuredContent = true)]
-    [Description("Acknowledge an actionable finding until a date within 30 days. Use its ID from list_updates and give a short reason.")]
-    public async Task<SnoozeResult> SnoozeFindingAsync(string findingId, DateTimeOffset untilUtc, string reason,
+    [Description("Acknowledge an actionable finding until an ISO 8601 timestamp within 30 days. A missing offset means UTC.")]
+    public async Task<SnoozeResult> SnoozeFindingAsync(string findingId, string untilUtc, string reason,
         CancellationToken cancellationToken)
     {
         ValidateId(findingId);
         if (string.IsNullOrWhiteSpace(reason) || reason.Length > 256 || reason.Any(char.IsControl))
             throw new McpException("A snooze reason must contain 1 to 256 characters and no control characters.");
+        if (!DateTimeOffset.TryParseExact(untilUtc, ["yyyy-MM-dd'T'HH:mm:ssK", "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK"],
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expiry))
+            throw new McpException("Use an ISO 8601 timestamp for untilUtc.");
         var saved = false;
-        untilUtc = untilUtc.ToUniversalTime();
         await stateStore.UpdateAsync(state =>
         {
             var now = clock.GetUtcNow();
-            if (untilUtc <= now || untilUtc > now.AddDays(30))
+            if (expiry <= now || expiry > now.AddDays(30))
                 throw new McpException("Snooze expiry must be in the future and within 30 days.");
             var match = Actionable(state, now).FirstOrDefault(pair => PublicId(pair.Finding.Id) == findingId).Finding;
             if (match is null)
@@ -89,12 +92,12 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
                 Findings = state.Findings.Select(finding => finding.Id == match.Id
                     ? finding with { Status = FindingStatus.Snoozed } : finding).ToArray(),
                 Snoozes = state.Snoozes.Where(snooze => snooze.FindingId != match.Id)
-                    .Append(new(match.Id, untilUtc, reason.Trim())).ToArray()
+                    .Append(new(match.Id, expiry, reason.Trim())).ToArray()
             };
         }, cancellationToken);
         if (!saved)
             throw new McpException("Actionable finding not found.");
-        return new(untilUtc);
+        return new(expiry);
     }
 
     private static IEnumerable<(Finding Finding, InstalledApp App)> Actionable(ThreatInventoryState state, DateTimeOffset now)

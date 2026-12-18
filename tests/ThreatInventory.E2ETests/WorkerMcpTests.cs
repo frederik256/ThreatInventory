@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -84,6 +85,8 @@ public sealed class WorkerMcpTests
             };
             startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ThreatInventory.Worker.dll"));
             startInfo.Environment.Remove("CREDENTIALS_DIRECTORY");
+            if (OperatingSystem.IsLinux())
+                startInfo.Environment["TZ"] = "Pacific/Honolulu";
             startInfo.Environment["ThreatInventory__DataDirectory"] = data.FullName;
             startInfo.Environment["ThreatInventory__Discovery__ScanRoots__0"] = data.FullName;
             startInfo.Environment["ThreatInventory__Mcp__Port"] = port.ToString();
@@ -142,7 +145,8 @@ public sealed class WorkerMcpTests
                 Assert.True(invalid.IsError);
                 var expiry = DateTimeOffset.UtcNow.AddHours(1);
                 var snoozed = await Call("snooze_finding", new() { ["findingId"] = id,
-                    ["untilUtc"] = expiry, ["reason"] = "maintenance window" });
+                    ["untilUtc"] = expiry.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff", CultureInfo.InvariantCulture),
+                    ["reason"] = "maintenance window" });
                 Assert.NotEqual(true, snoozed.IsError);
                 var persisted = Assert.Single((await state.LoadAsync(timeout.Token)).Snoozes);
                 Assert.Equal(new FindingSnooze("private-internal-id", expiry, "maintenance window"), persisted);
