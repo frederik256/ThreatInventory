@@ -254,9 +254,9 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             if (!findings.TryGetValue(prior.Id, out var replacement))
             {
                 var canResolve = prior.Id.StartsWith("intel:", StringComparison.Ordinal)
-                    && evaluated.ContainsKey(prior.AppId) && prior.Freshness is { } freshness
+                    && evaluated.TryGetValue(prior.AppId, out var app) && prior.Freshness is { } freshness
                     && (prior.Type == FindingType.Outdated
-                        ? currentReleases.Contains(prior.Id) && !releaseIncomplete
+                        ? IsRetiredVersion(prior, app) || (currentReleases.Contains(prior.Id) && !releaseIncomplete)
                         : completed.Contains(freshness.FeedName) ||
                           (incompleteApps.TryGetValue(freshness.FeedName, out var ids) && !ids.Contains(prior.AppId)));
                 findings.Add(prior.Id, canResolve && prior.Status != FindingStatus.Resolved
@@ -300,6 +300,11 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             LastIntelScanUtc = now
         };
     }
+
+    private static bool IsRetiredVersion(Finding finding, InstalledApp app) =>
+        finding.AffectedVersion is { } version &&
+        !ProductIdentity.Versions(app).Select(ProductIdentity.VersionKey)
+            .Contains(ProductIdentity.VersionKey(version), StringComparer.Ordinal);
 
     private static Finding Outdated(InstalledApp app, ProductRelease release, string? affectedVersion)
     {
