@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.5.0]
+
+2026-12-18
+
+### Changed
+
+- Intelligence refreshes the Mozilla, Chrome, endoflife.date, and CISA KEV
+  lists before matching installed apps. Fuzzy matching considers only
+  products covered by the release and lifecycle feeds or explicitly
+  configured for OSV. WinGet adds aliases and publisher information without
+  adding new products to check.
+  ([#22](https://github.com/frederik256/ThreatInventory/pull/22))
+
+### Fixed
+
+- Exact WinGet matches keep distinct products such as Visual Studio Code and
+  Visual Studio apart without blocking a valid fuzzy match when the WinGet
+  publisher conflicts. Update findings track the matched product so corrected
+  matches can clear stale recommendations.
+  ([#22](https://github.com/frederik256/ThreatInventory/pull/22))
+- Missing release data no longer clears an outdated finding or its snooze,
+  and an unavailable feed does not block resolution for unrelated products.
+  Expired lifecycle releases are no longer offered as update targets.
+  Findings for retired or promoted bundled versions no longer stay open as
+  stale or duplicate recommendations.
+  ([#22](https://github.com/frederik256/ThreatInventory/pull/22))
+
 ## [0.4.0]
 
 2026-12-18
@@ -41,5 +68,6 @@
   next scan. Release archives still ship SHA-256 checksums.
   ([#17](https://github.com/frederik256/ThreatInventory/pull/17))
 
+[0.5.0]: https://github.com/frederik256/ThreatInventory/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/frederik256/ThreatInventory/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/frederik256/ThreatInventory/compare/v0.2.1...v0.3.0
