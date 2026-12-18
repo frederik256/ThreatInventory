@@ -86,6 +86,19 @@ public sealed class McpUpdateToolsTests
     }
 
     [Fact]
+    public async Task NvdFindingWithoutAFixedVersionIsNotPublishedThroughMcp()
+    {
+        var tools = CreateTools(new("app", "Google Chrome", "120.0"),
+            new("finding", "app", FindingType.Vulnerability, FindingSeverity.High)
+            {
+                VulnerabilityId = "CVE-2026-1234", Freshness = new(NvdFeed.FeedName, DateTimeOffset.UtcNow),
+                IsKnownExploited = true
+            });
+        Assert.Empty((await tools.ListUpdatesAsync()).Updates);
+        Assert.Empty((await tools.ListUpdatesAsync(type: "KEV")).Updates);
+    }
+
+    [Fact]
     public async Task ListsAndDetailsTheAffectedBinaryVersionInsteadOfTheAppVersion()
     {
         var tools = CreateTools(new("app", "Example Suite", "3.0"), new("finding", "app",

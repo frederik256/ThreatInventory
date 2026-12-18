@@ -242,6 +242,7 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
         {
             Options = settings,
             Validation = new { Valid = validation.Succeeded, Errors = validation.Failures ?? [] },
+            NvdAttribution = settings.Intelligence.EnableNvd ? NvdFeed.Attribution : null,
             HasSmtpPassword = !string.IsNullOrEmpty(secrets.SmtpPassword),
             HasMcpBearerToken = !string.IsNullOrEmpty(secrets.McpBearerToken),
             HasNvdApiKey = !string.IsNullOrWhiteSpace(secrets.NvdApiKey)

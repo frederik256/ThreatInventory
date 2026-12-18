@@ -264,6 +264,22 @@ public sealed class CliControlE2ETests
                 Assert.DoesNotContain("-fixture-", config.GetRawText());
                 Assert.Contains("hasMcpBearerToken", (await RunCliAsync(null, "config")).Output);
 
+                const string fixtureNvdKey = "11111111-2222-3333-4444-555555555555";
+                var nvdRotation = await RunCliAsync(fixtureNvdKey + "\n", "secret", "set", "--nvd-api-key", "--from-stdin", "--json");
+                Assert.Equal(0, nvdRotation.ExitCode);
+                Assert.DoesNotContain(fixtureNvdKey, nvdRotation.Output + nvdRotation.Error);
+                var secrets = new FileSecretsStore(Path.Combine(directory.FullName, "secrets.dat"),
+                    OperatingSystem.IsWindows() ? new DpapiSecretsProtector() :
+                    OperatingSystem.IsLinux() ? new LinuxSecretsProtector() : throw new PlatformNotSupportedException(),
+                    new FilePermissionEnforcer(serviceAccount));
+                Assert.Equal(fixtureNvdKey, (await secrets.LoadAsync(token)).NvdApiKey);
+                Assert.DoesNotContain(fixtureNvdKey, (await RunJsonAsync("config")).GetRawText());
+                var cleared = await RunCliAsync(null, "secret", "set", "--clear-nvd-api-key", "--json");
+                Assert.Equal(0, cleared.ExitCode);
+                var newSecrets = await secrets.LoadAsync(token);
+                Assert.Null(newSecrets.NvdApiKey);
+                Assert.NotNull(newSecrets.McpBearerToken);
+
                 var rejected = await RunCliAsync(null, "unsnooze", "unknown", "--json");
                 Assert.Equal(1, rejected.ExitCode);
                 Assert.Equal("Finding not found.", JsonSerializer.Deserialize<JsonElement>(rejected.Output).GetProperty("error").GetString());

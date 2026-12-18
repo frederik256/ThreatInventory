@@ -7,7 +7,7 @@ using ThreatInventory.Core.Models;
 namespace ThreatInventory.Core.Intelligence;
 
 public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntelligenceFeed> feeds, TimeProvider clock,
-    ILogger<IntelligenceEngine> logger, ProductCatalog? catalog = null)
+    ILogger<IntelligenceEngine> logger, ProductCatalog? catalog = null, NvdFeed? nvd = null)
 {
     public Task RunAsync(CancellationToken cancellationToken = default) => RunAsync(null, cancellationToken);
 
@@ -26,9 +26,13 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         var completed = new HashSet<string>(StringComparer.Ordinal);
         var incompleteApps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var configuredFeeds = feeds.ToArray();
-        run?.StartPhase(1, configuredFeeds.Length);
+        var nvdEnabled = nvd is { Enabled: true };
+        run?.StartPhase(1, configuredFeeds.Length + (nvdEnabled ? 1 : 0));
         var winget = catalog?.RefreshAsync(cache.GetValueOrDefault(ProductCatalog.FeedName), cancellationToken);
-        var bulkFeeds = await Task.WhenAll(configuredFeeds.Select(RefreshBulkAsync)).ConfigureAwait(false);
+        var bulkRefresh = Task.WhenAll(configuredFeeds.Select(RefreshBulkAsync));
+        var nvdRefresh = RefreshNvdAsync();
+        await Task.WhenAll(bulkRefresh, nvdRefresh).ConfigureAwait(false);
+        var bulkFeeds = await bulkRefresh.ConfigureAwait(false);
         var products = bulkFeeds.SelectMany(bulk => bulk.Products);
         ProductCatalog.WingetPackage[] packages = [];
         if (winget is not null)
@@ -108,6 +112,24 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             }
             finally { run?.Advance(1); }
         }
+
+        NvdAssessment? nvdAssessment = null;
+        if (await nvdRefresh.ConfigureAwait(false) is { } nvdSnapshot)
+        {
+            try
+            {
+                var feedCovered = bulkFeeds.Where(bulk => bulk.Refreshed is not null && queried.Contains(bulk.Feed.Name))
+                    .SelectMany(bulk => bulk.Products).Select(product => product.Key).ToHashSet(StringComparer.Ordinal);
+                nvdAssessment = nvd!.Assess(nvdSnapshot, evaluations, feedCovered, original.Findings, cancellationToken);
+                cache[NvdFeed.FeedName] = nvdAssessment.Freshness;
+            }
+            catch (Exception exception) when (RefreshFailed(exception, cancellationToken))
+            {
+                logger.LogWarning("Intelligence feed {Feed} could not assess installed versions.", NvdFeed.FeedName);
+            }
+        }
+        if (nvdEnabled)
+            run?.Advance(1);
         run?.CompletePhase(1);
 
         run?.StartPhase(2, 1);
@@ -194,10 +216,27 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                 currentReleases.Add(ReleaseFindingId(app));
         }
         await store.UpdateAsync(current => Reconcile(current, now, previous, kev,
-            matches.Concat(outdated), cache, completed, incompleteApps, currentReleases,
-            failedReleaseFeeds, incompleteReleases, withdrawnReleases, outdatedPrimaryApps, resolvedProducts, currentCoverage),
+            matches.Concat(outdated).Concat(nvdAssessment?.Findings ?? []), cache, completed, incompleteApps, currentReleases,
+            failedReleaseFeeds, incompleteReleases, withdrawnReleases, outdatedPrimaryApps, resolvedProducts, currentCoverage,
+            nvdAssessment?.NotAffected),
             cancellationToken).ConfigureAwait(false);
         run?.CompletePhase(2);
+
+        async Task<NvdSnapshot?> RefreshNvdAsync()
+        {
+            if (!nvdEnabled)
+                return null;
+            try
+            {
+                return await nvd!.RefreshAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (RefreshFailed(exception, cancellationToken) ||
+                exception is UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            {
+                logger.LogWarning("Intelligence feed {Feed} could not be refreshed.", NvdFeed.FeedName);
+                return null;
+            }
+        }
 
         async Task<(IIntelligenceFeed Feed, IntelligenceFeedResult? Refreshed, IEnumerable<ProductCatalog.Product> Products)>
             RefreshBulkAsync(IIntelligenceFeed feed)
@@ -250,7 +289,8 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         HashSet<string> completed, Dictionary<string, HashSet<string>> incompleteApps,
         HashSet<string> currentReleases, HashSet<string> failedReleaseFeeds, HashSet<string> incompleteReleases,
         HashSet<string> withdrawnReleases, HashSet<string> outdatedPrimaryApps,
-        Dictionary<string, string> resolvedProducts, ILookup<string, string> currentCoverage)
+        Dictionary<string, string> resolvedProducts, ILookup<string, string> currentCoverage,
+        IReadOnlySet<string>? nvdNotAffected)
     {
         var evaluated = current.Apps.Where(app => previous.TryGetValue(app.Id, out var scanned) &&
                 ProductIdentity.RawKey(app) == ProductIdentity.RawKey(scanned) &&
@@ -285,8 +325,12 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                               (currentCoverage.Contains(product) || currentCoverage[previousProduct].Contains(freshness.FeedName))) ||
                           (!releaseIncomplete && (currentReleases.Contains(prior.Id) ||
                               (freshness.FeedName == EndOfLifeFeed.FeedName && withdrawnReleases.Contains(prior.Id))))
-                        : completed.Contains(freshness.FeedName) ||
-                          (incompleteApps.TryGetValue(freshness.FeedName, out var ids) && !ids.Contains(prior.AppId)));
+                        : freshness.FeedName == NvdFeed.FeedName
+                            ? nvdNotAffected?.Contains(prior.Id) == true || prior.AffectedVersion is { } retiredVersion &&
+                                !ProductIdentity.Versions(app).Any(version => ProductIdentity.VersionKey(version) ==
+                                    ProductIdentity.VersionKey(retiredVersion))
+                            : completed.Contains(freshness.FeedName) ||
+                              (incompleteApps.TryGetValue(freshness.FeedName, out var ids) && !ids.Contains(prior.AppId)));
                 findings.Add(prior.Id, canResolve && prior.Status != FindingStatus.Resolved
                     ? prior with { Status = FindingStatus.Resolved, ResolvedAtUtc = now }
                     : prior);
@@ -298,6 +342,10 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             {
                 findings[prior.Id] = prior;
             }
+            else if (prior.Freshness is { FeedName: NvdFeed.FeedName, PublishedAtUtc: { } priorRevision } &&
+                replacement.Freshness is { FeedName: NvdFeed.FeedName, PublishedAtUtc: { } revision } &&
+                priorRevision > revision)
+                findings[prior.Id] = prior;
         }
 
         foreach (var (id, finding) in findings.ToArray())
