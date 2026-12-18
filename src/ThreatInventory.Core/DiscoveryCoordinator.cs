@@ -25,18 +25,35 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
 
     internal async Task<bool> TryFullDiscoveryAsync(bool respectCooldown, CancellationToken cancellationToken)
     {
-        if (!IsAvailable || !await _scan.WaitAsync(0, cancellationToken))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!TryReserveFullDiscovery(respectCooldown))
             return false;
+        await RunReservedFullDiscoveryAsync(cancellationToken);
+        return true;
+    }
+
+    internal bool TryReserveFullDiscovery(bool respectCooldown)
+    {
+        if (!IsAvailable || !_scan.Wait(0))
+            return false;
+        if (!respectCooldown || _lastFull is not { } finished ||
+            clock.GetElapsedTime(finished) >= options.Value.Schedule.TriggerCooldown)
+            return true;
+        _scan.Release();
+        return false;
+    }
+
+    internal async Task RunReservedFullDiscoveryAsync(CancellationToken cancellationToken)
+    {
         try
         {
-            if (respectCooldown && _lastFull is { } finished &&
-                clock.GetElapsedTime(finished) < options.Value.Schedule.TriggerCooldown)
-                return false;
-            try { await RefreshAsync(true, [], cancellationToken); }
-            finally { _lastFull = clock.GetTimestamp(); }
-            return true;
+            await RefreshAsync(true, [], cancellationToken);
         }
-        finally { _scan.Release(); }
+        finally
+        {
+            _lastFull = clock.GetTimestamp();
+            _scan.Release();
+        }
     }
 
     public async Task ApplyInstallChangesAsync(IReadOnlyList<InstallChange> changes,

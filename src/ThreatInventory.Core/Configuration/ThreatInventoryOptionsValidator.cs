@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using Microsoft.Extensions.Options;
 using MimeKit;
 using ThreatInventory.Core.Persistence;
@@ -80,6 +81,27 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
             errors.Add("MCP request body, connection and rate caps must be positive.");
         if (string.IsNullOrWhiteSpace(options.ControlPipe.PipeName))
             errors.Add("ControlPipe.PipeName must not be empty.");
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                if (options.ControlPipe.UnixSocketPath is { } requested && !Path.IsPathFullyQualified(requested))
+                    errors.Add("ControlPipe.UnixSocketPath must be a fully qualified path.");
+                var socketPath = Path.GetFullPath(options.ResolvedUnixSocketPath);
+                _ = new UnixDomainSocketEndPoint(socketPath);
+                var statePath = Path.GetFullPath(options.ResolvedStatePath);
+                var secretsPath = Path.GetFullPath(options.ResolvedSecretsPath);
+                var dataFiles = new[] { statePath, statePath + AtomicPrivateFile.BackupSuffix,
+                    secretsPath, secretsPath + AtomicPrivateFile.BackupSuffix };
+                if (dataFiles.Contains(socketPath, StringComparer.Ordinal) ||
+                    dataFiles.Contains(socketPath + ".lock", StringComparer.Ordinal))
+                    errors.Add("The control socket and its lock must not overlap state or secrets files.");
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                errors.Add("ControlPipe.UnixSocketPath must resolve to a valid socket path.");
+            }
+        }
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }

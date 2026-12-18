@@ -16,6 +16,11 @@ public sealed class WorkerProcessTests
             UseShellExecute = false
         };
         startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ThreatInventory.Worker.dll"));
+        if (OperatingSystem.IsWindows())
+        {
+            startInfo.Environment.Remove("ThreatInventory__ServiceAccount");
+            startInfo.Environment["ThreatInventory__ControlPipe__PipeName"] = "ThreatInventorySmoke-" + Guid.NewGuid().ToString("N");
+        }
 
         using var worker = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start the worker.");
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -24,12 +29,14 @@ public sealed class WorkerProcessTests
         {
             var workerStarted = false;
             var hostStarted = false;
+            var controlListening = false;
             while (await worker.StandardOutput.ReadLineAsync(timeout.Token) is { } line)
             {
                 workerStarted |= line.Contains("ThreatInventory worker started.", StringComparison.Ordinal);
                 hostStarted |= line.Contains("Application started.", StringComparison.Ordinal);
+                controlListening |= line.Contains("Local admin control is listening.", StringComparison.Ordinal);
 
-                if (workerStarted && hostStarted)
+                if (workerStarted && hostStarted && controlListening)
                 {
                     break;
                 }
@@ -37,6 +44,7 @@ public sealed class WorkerProcessTests
 
             Assert.True(workerStarted, "The worker did not emit its startup message.");
             Assert.True(hostStarted, "The host did not report startup.");
+            Assert.True(controlListening, "The worker did not start listening for local control connections.");
             Assert.False(worker.HasExited, "The worker process exited after startup.");
         }
         finally

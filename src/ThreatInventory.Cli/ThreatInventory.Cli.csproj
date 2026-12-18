@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>threatinv</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.CommandLine" Version="2.0.16" />
+    <PackageReference Include="Spectre.Console" Version="0.57.2" />
+    <ProjectReference Include="../ThreatInventory.Core/ThreatInventory.Core.csproj" />
+  </ItemGroup>
+</Project>
