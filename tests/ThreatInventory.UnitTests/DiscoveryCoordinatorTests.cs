@@ -6,7 +6,8 @@ using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Intelligence;
 using ThreatInventory.Core.Models;
-using ThreatInventory.Platform.Windows;
+using ThreatInventory.Core.Secrets;
+using ThreatInventory.Core.State;
 using Xunit;
 
 namespace ThreatInventory.UnitTests;
@@ -63,7 +64,8 @@ public sealed class DiscoveryCoordinatorTests
         await feed.Started.Task.WaitAsync(timeout.Token);
 
         registry.Snapshot = [];
-        await coordinator.ApplyInstallChangesAsync([new("", true) { Source = DiscoverySource.Registry }], timeout.Token);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync(timeout.Token));
         feed.Result.SetResult(new IntelligenceFeedResult(
             [new("new-finding", installed.Id, FindingType.Vulnerability, FindingSeverity.High)], null));
         await pending;
@@ -98,7 +100,68 @@ public sealed class DiscoveryCoordinatorTests
     }
 
     [Fact]
-    public async Task ScopedHooksKeepRemainingEvidenceThenReconcileTheLastRemoval()
+    public async Task RestartDiffsPersistedManifestForAdditionsChangesAndRemovals()
+    {
+        var directory = Directory.CreateTempSubdirectory("threatinventory-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "state.json");
+            var permissions = new FilePermissionEnforcer();
+            var store = new JsonStateStore(path, permissions);
+            var clock = new Clock();
+            var registry = new Collector { Snapshot = [App(DiscoverySource.Registry, "Registry Editor", "1.0")] };
+            var msix = new Collector(DiscoverySource.Msix)
+            {
+                Snapshot = [App(DiscoverySource.Msix, "Uninstalled App", "1.0")]
+            };
+            var winget = new Collector(DiscoverySource.Winget);
+            var binary = App(DiscoverySource.FileSystem, "Portable Editor", "1.0", Executable) with { Id = Executable };
+            var fingerprint = new BinaryFingerprint(4096, DateTime.UnixEpoch, new string('a', 64));
+            var scanner = new Scanner { Snapshot = Files(fingerprint) };
+
+            Assert.Null((await store.LoadAsync()).DiscoveryManifest);
+            Assert.True(await Coordinator(store).TryTriggerDiscoveryAsync());
+            var initial = await store.LoadAsync();
+            Assert.Equal(3, initial.DiscoveryManifest!.Entries.Count);
+            Assert.Equal(fingerprint, Assert.Single(initial.DiscoveryManifest.Entries,
+                entry => entry.Source == DiscoverySource.FileSystem).Binary);
+            var uninstalled = Assert.Single(initial.Apps, app => app.ProductName == "Uninstalled App");
+            await store.UpdateAsync(state => WithFinding(state, uninstalled.Id));
+
+            registry.Snapshot = [App(DiscoverySource.Registry, "Registry Editor", "2.0")];
+            msix.Snapshot = [];
+            winget.Snapshot = [App(DiscoverySource.Winget, "New App", "3.0")];
+            var modified = fingerprint with { Sha256 = new string('b', 64) };
+            scanner.Snapshot = Files(modified);
+            clock.Advance(TimeSpan.FromMinutes(5));
+            var reopened = new JsonStateStore(path, permissions);
+            Assert.True(await Coordinator(reopened).TryTriggerDiscoveryAsync());
+
+            var updated = await reopened.LoadAsync();
+            var entries = updated.DiscoveryManifest!.Entries;
+            Assert.Equal(3, entries.Count);
+            Assert.DoesNotContain(entries, entry => entry.Source == DiscoverySource.Msix);
+            Assert.Equal("2.0", Assert.Single(entries, entry => entry.Source == DiscoverySource.Registry).App.InstalledVersion);
+            Assert.Equal("3.0", Assert.Single(entries, entry => entry.Source == DiscoverySource.Winget).App.InstalledVersion);
+            Assert.Equal(modified, Assert.Single(entries, entry => entry.Source == DiscoverySource.FileSystem).Binary);
+            Assert.Equal("2.0", Assert.Single(updated.Apps, app => app.ProductName == "Registry Editor").InstalledVersion);
+            Assert.Contains(updated.Apps, app => app.ProductName == "New App");
+            Assert.DoesNotContain(updated.Apps, app => app.Id == uninstalled.Id);
+            Assert.Equal(FindingStatus.Resolved, Assert.Single(updated.Findings).Status);
+            Assert.Empty(updated.Snoozes);
+
+            DiscoveryCoordinator Coordinator(IStateStore target) => new([registry, msix, winget], [scanner], target,
+                Options.Create(new ThreatInventoryOptions()), clock, NullLogger<DiscoveryCoordinator>.Instance);
+            FileSystemSnapshot Files(BinaryFingerprint metadata) => new([binary], [])
+            {
+                Fingerprints = new Dictionary<string, BinaryFingerprint> { [Executable] = metadata }
+            };
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task LaterScansKeepRemainingEvidenceThenReconcileTheLastRemoval()
     {
         var registry = new Collector { Snapshot = [App(DiscoverySource.Registry, "Example  Editor", "1.2") with
             { Vendor = "Vendor", InstallDirectory = Path.Combine(Path.GetTempPath(), "Uninstalled") }] };
@@ -110,7 +173,8 @@ public sealed class DiscoveryCoordinatorTests
         };
         var scanner = new Scanner { Snapshot = new([portable], []) };
         var store = new StateStore();
-        var coordinator = Coordinator(registry, scanner, store, new Clock());
+        var clock = new Clock();
+        var coordinator = Coordinator(registry, scanner, store, clock);
         Assert.True(await coordinator.TryTriggerDiscoveryAsync());
         var installed = Assert.Single(store.State.Apps);
         Assert.Equal("1.2", installed.InstalledVersion);
@@ -120,7 +184,8 @@ public sealed class DiscoveryCoordinatorTests
         store.State = WithFinding(store.State, installed.Id);
 
         registry.Snapshot = [];
-        await coordinator.ApplyInstallChangesAsync([new("", true) { Source = DiscoverySource.Registry }]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
         var remaining = Assert.Single(store.State.Apps);
         Assert.Equal(installed.Id, remaining.Id);
         Assert.Equal("2.2.1", remaining.InstalledVersion);
@@ -128,16 +193,16 @@ public sealed class DiscoveryCoordinatorTests
         Assert.Equal(2, remaining.Evidence.Count);
         Assert.All(remaining.Evidence, evidence => Assert.Equal(DiscoverySource.FileSystem, evidence.Source));
         Assert.Equal(FindingStatus.Snoozed, Assert.Single(store.State.Findings).Status);
-        Assert.Equal(1, scanner.Calls);
+        Assert.Equal(2, scanner.Calls);
 
         scanner.Snapshot = new([], []);
-        await coordinator.ApplyInstallChangesAsync([new("", true) { Source = DiscoverySource.FileSystem, Path = Executable }]);
-        Assert.Equal(Executable, Assert.Single(scanner.Paths!));
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
         Assert.Empty(store.State.Apps);
         Assert.Equal(FindingStatus.Resolved, Assert.Single(store.State.Findings).Status);
         Assert.NotNull(Assert.Single(store.State.Findings).ResolvedAtUtc);
         Assert.Empty(store.State.Snoozes);
-        Assert.Equal(scannedAt, store.State.LastDiscoveryScanUtc);
+        Assert.True(store.State.LastDiscoveryScanUtc > scannedAt);
     }
 
     [Fact]
@@ -168,6 +233,64 @@ public sealed class DiscoveryCoordinatorTests
     }
 
     [Fact]
+    public async Task UnreadableBinaryIsIndependentOfCaseDistinctSibling()
+    {
+        var otherPath = Path.Combine(Path.GetDirectoryName(Executable)!, "Editor.exe");
+        var blocked = App(DiscoverySource.FileSystem, "Blocked Editor", "1.0", Executable);
+        var readable = App(DiscoverySource.FileSystem, "Readable Editor", "1.0", otherPath);
+        var scanner = new Scanner { Snapshot = new([blocked, readable], []) };
+        var store = new StateStore();
+        var clock = new Clock();
+        var coordinator = Coordinator(new Collector(), scanner, store, clock);
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Equal(2, store.State.Apps.Count);
+
+        scanner.Snapshot = new([App(DiscoverySource.FileSystem, "Readable Editor", "2.0", otherPath)], [Executable]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Equal("1.0", Assert.Single(store.State.Apps, app => app.ProductName == "Blocked Editor").InstalledVersion);
+        Assert.Equal("2.0", Assert.Single(store.State.Apps, app => app.ProductName == "Readable Editor").InstalledVersion);
+
+        scanner.Snapshot = new([], [Executable]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Equal("Blocked Editor", Assert.Single(store.State.Apps).ProductName);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WindowsUnreadablePathWithDifferentCasingDoesNotConfirmRemoval(bool unreadableDirectory)
+    {
+        var directory = Path.GetDirectoryName(Executable)!;
+        var unreadable = unreadableDirectory
+            ? Path.Combine(Path.GetDirectoryName(directory)!, "EDITOR")
+            : Path.Combine(directory, "EDITOR.EXE");
+        var scanner = new Scanner
+        {
+            Snapshot = new([App(DiscoverySource.FileSystem, "Portable Editor", "1.0", Executable)], [])
+        };
+        var store = new StateStore();
+        var clock = new Clock();
+        var coordinator = Coordinator(new Collector(), scanner, store, clock);
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        var installed = Assert.Single(store.State.Apps);
+
+        scanner.Snapshot = new([], [unreadable]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        if (OperatingSystem.IsWindows())
+            Assert.Equal(installed.Id, Assert.Single(store.State.Apps).Id);
+        else
+            Assert.Empty(store.State.Apps);
+
+        scanner.Snapshot = new([], []);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Empty(store.State.Apps);
+    }
+
+    [Fact]
     public async Task UnavailableAllUserMsixSnapshotDoesNotEraseOtherUsersApps()
     {
         var msix = new Collector(DiscoverySource.Msix)
@@ -175,17 +298,19 @@ public sealed class DiscoveryCoordinatorTests
             Snapshot = [App(DiscoverySource.Msix, "Other user's Editor", "1.2")]
         };
         var store = new StateStore();
-        var coordinator = Coordinator(msix, new Scanner(), store, new Clock());
+        var clock = new Clock();
+        var coordinator = Coordinator(msix, new Scanner(), store, clock);
         Assert.True(await coordinator.TryTriggerDiscoveryAsync());
         var installed = Assert.Single(store.State.Apps);
 
         msix.Snapshot = null;
-        var signal = new InstallChange("", false) { Source = DiscoverySource.Msix };
-        await coordinator.ApplyInstallChangesAsync([signal]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
         Assert.Equal(installed.Id, Assert.Single(store.State.Apps).Id);
 
         msix.Snapshot = [];
-        await coordinator.ApplyInstallChangesAsync([signal]);
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
         Assert.Empty(store.State.Apps);
     }
 
@@ -240,99 +365,6 @@ public sealed class DiscoveryCoordinatorTests
             settle.TrySetResult();
             await worker.StopAsync(timeout.Token);
         }
-    }
-
-    [Fact]
-    public async Task ExplicitAppRemovalResolvesItsFindingWithoutRunningScan()
-    {
-        var registry = new Collector();
-        var scanner = new Scanner();
-        var app = App(DiscoverySource.Registry, "Editor", "1.2");
-        var store = new StateStore { State = WithFinding(new ThreatInventoryState { Apps = [app] }, app.Id) };
-        await Coordinator(registry, scanner, store, new Clock()).ApplyInstallChangesAsync([new(app.Id, true)]);
-        Assert.Empty(store.State.Apps);
-        Assert.Equal(FindingStatus.Resolved, Assert.Single(store.State.Findings).Status);
-        Assert.Empty(store.State.Snoozes);
-        Assert.Equal(0, registry.Calls);
-        Assert.Equal(0, scanner.Calls);
-    }
-
-    [Fact]
-    public async Task NoOpFileNotificationsDoNotRewriteState()
-    {
-        var store = new StateStore();
-        var coordinator = Coordinator(new Collector(), new Scanner(), store, new Clock());
-        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
-        var previous = store.State;
-        await coordinator.ApplyInstallChangesAsync([new("", false) { Source = DiscoverySource.FileSystem, Path = Executable }]);
-        Assert.Same(previous, store.State);
-    }
-
-    [Fact]
-    public async Task WatcherCoalescesRepeatedPathsAndEmitsInstallsAndRemovals()
-    {
-        var source = new SignalSource(
-            [new("", false) { Source = DiscoverySource.FileSystem, Path = Executable },
-             new("", true) { Source = DiscoverySource.FileSystem, Path = Executable },
-             new("", false) { Source = DiscoverySource.Registry }]);
-        var watcher = new WindowsInstallWatcher([source], TimeProvider.System, TimeSpan.FromMilliseconds(10));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using (var batches = watcher.WatchBatchesAsync(timeout.Token).GetAsyncEnumerator())
-        {
-            Assert.True(await batches.MoveNextAsync());
-            Assert.Equal(2, batches.Current.Count);
-            Assert.True(Assert.Single(batches.Current, item => item.Path == Executable).IsRemoval);
-            Assert.False(Assert.Single(batches.Current, item => item.Source == DiscoverySource.Registry).IsRemoval);
-        }
-        Assert.True(source.Disposed);
-    }
-
-    [Fact]
-    public async Task WatcherOverflowRequestsOneFilesystemReconciliation()
-    {
-        var source = new SignalSource(Enumerable.Range(0, 400).Select(index =>
-            new InstallChange("", false) { Source = DiscoverySource.FileSystem, Path = Executable + index }));
-        var watcher = new WindowsInstallWatcher([source], TimeProvider.System, TimeSpan.FromMilliseconds(10));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var batches = watcher.WatchBatchesAsync(timeout.Token).GetAsyncEnumerator();
-        Assert.True(await batches.MoveNextAsync());
-        var change = Assert.Single(batches.Current);
-        Assert.Equal(DiscoverySource.FileSystem, change.Source);
-        Assert.Null(change.Path);
-    }
-
-    [Fact]
-    public async Task WatcherOverflowRecoversEvenDuringManualCooldown()
-    {
-        var store = new StateStore();
-        var scanner = new Scanner
-        {
-            Snapshot = new([App(DiscoverySource.FileSystem, "Editor", "1.2", Executable)], [])
-        };
-        var coordinator = Coordinator(new Collector(), scanner, store, new Clock());
-        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
-        Assert.Single(store.State.Apps);
-        Assert.False(await coordinator.TryTriggerDiscoveryAsync());
-
-        scanner.Snapshot = new([], []);
-        await coordinator.ApplyInstallChangesAsync([new("", false) { Source = DiscoverySource.FileSystem }]);
-        Assert.Equal(2, scanner.Calls);
-        Assert.Null(scanner.Paths);
-        Assert.Empty(store.State.Apps);
-    }
-
-    [Fact]
-    public async Task WatcherWithNoEventsStopsOnCancellation()
-    {
-        var source = new SignalSource([]);
-        var watcher = new WindowsInstallWatcher([source], TimeProvider.System, TimeSpan.FromMilliseconds(10));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        await using var batches = watcher.WatchBatchesAsync(timeout.Token).GetAsyncEnumerator();
-        var next = batches.MoveNextAsync();
-        Assert.False(next.IsCompleted);
-        await timeout.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => next.AsTask());
-        Assert.True(source.Disposed);
     }
 
     private static DiscoveryCoordinator Coordinator(Collector collector, Scanner scanner, StateStore store, Clock clock) =>
@@ -393,16 +425,14 @@ public sealed class DiscoveryCoordinatorTests
         }
     }
 
-    private sealed class Scanner : IScopedFileSystemScanner
+    private sealed class Scanner : ISnapshotFileSystemScanner
     {
         public FileSystemSnapshot Snapshot { get; set; } = new([], []);
-        public IReadOnlyList<string>? Paths { get; private set; }
         public int Calls { get; private set; }
-        public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+        public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
             CancellationToken cancellationToken)
         {
             Calls++;
-            Paths = paths;
             return Task.FromResult(Snapshot);
         }
         public Task<IReadOnlyList<InstalledApp>> ScanAsync(DiscoveryOptions options, CancellationToken cancellationToken = default) =>
@@ -439,15 +469,4 @@ public sealed class DiscoveryCoordinatorTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    private sealed class SignalSource(IEnumerable<InstallChange> signals) : IInstallSignalSource, IDisposable
-    {
-        public bool Disposed { get; private set; }
-        public IDisposable Subscribe(Action<InstallChange> publish, CancellationToken cancellationToken)
-        {
-            foreach (var signal in signals)
-                publish(signal);
-            return this;
-        }
-        public void Dispose() => Disposed = true;
-    }
 }

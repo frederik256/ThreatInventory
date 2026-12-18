@@ -30,9 +30,14 @@ The `ThreatInventory` configuration section supports `Discovery:ScanRoots`
 drive, not all fixed drives, or `/` on Linux),
 `Schedule:IntelInterval` (defaults to two hours), and settings for SMTP, loopback
 MCP, and local control. Windows discovery runs at startup and on
-`Schedule:FullDiscoveryInterval` (default: one day). Registry, Windows Event Log,
-and filesystem changes trigger debounced, incremental discovery between full scans.
-If filesystem notifications overflow, the worker rescans the configured roots.
+`Schedule:FullDiscoveryInterval` (default: one day), or on demand with
+`threatinv scan --target discovery`. Each scan compares the registry, MSIX, winget, and
+discovered program binaries with the previous manifest in `state.json` to
+reconcile additions, changes, and removals. Inventory and manifest are saved
+together atomically, so the next scan can detect changes made while the service
+was stopped. The first scan establishes a baseline; a missing or invalid
+manifest in an otherwise valid state file is rebuilt at the next scan.
+Changes are detected at scan time, not by OS or filesystem notifications.
 The intelligence scheduler evaluates the inventory already in local state. On a
 fresh installation, discovery must populate inventory before intelligence can
 evaluate it. Linux discovery is not yet implemented.
@@ -44,10 +49,10 @@ Scans run concurrently across volumes, with up to four concurrent operations
 per volume by default (`Discovery:MaxConcurrencyPerDisk`). Filesystem discovery
 only opens Windows program binaries (`.exe`, `.dll`, `.sys`, `.ocx`, `.scr`,
 `.cpl`, `.drv`, and `.efi`, case-insensitive), and caps metadata reads with
-`Discovery:MaxPeHeaderReadBytes`. The filesystem watcher uses the same extensions;
-changes that only notify on a directory name, such as moving an entire folder,
-may be picked up at the next full scan. Reparse points are skipped by default
-as the scanner traverses each directory.
+`Discovery:MaxPeHeaderReadBytes`. The manifest records binary paths, sizes, UTC
+modification times, and SHA-256 hashes for binaries no larger than 64 KiB or the
+configured read cap, whichever is smaller. Reparse points are skipped by
+default as the scanner traverses each directory.
 Discovery uses the service identity's read permissions, skips unreadable paths,
 and does not elevate itself. It does not implement Windows backup-mode reads;
 granting `SeBackupPrivilege` is not supported or required.
