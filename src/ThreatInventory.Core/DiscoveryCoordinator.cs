@@ -57,9 +57,7 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             sources.Add(DiscoverySource.Winget);
         var paths = changes.Where(change => change.Source == DiscoverySource.FileSystem && change.Path is not null)
             .Select(change => change.Path!).Distinct(PathComparer).ToArray();
-        var overflow = !full && changes.Any(change => change.Source == DiscoverySource.FileSystem && change.Path is null);
-        var scanAllFiles = full || (overflow && (_lastFull is not { } previous ||
-            clock.GetElapsedTime(previous) >= options.Value.Schedule.TriggerCooldown));
+        var scanAllFiles = full || changes.Any(change => change.Source == DiscoverySource.FileSystem && change.Path is null);
         var removed = changes.Where(change => change is { Source: null, IsRemoval: true } &&
             !string.IsNullOrWhiteSpace(change.AppId)).Select(change => change.AppId).ToArray();
 
@@ -74,14 +72,9 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         FileSystemSnapshot? files = null;
         if (scoped is not null && (scanAllFiles || paths.Length != 0))
         {
-            try { files = await scoped.ScanSnapshotAsync(options.Value.Discovery, scanAllFiles ? null : paths, token); }
-            finally
-            {
-                if (scanAllFiles)
-                    _lastFull = clock.GetTimestamp();
-            }
+            files = await scoped.ScanSnapshotAsync(options.Value.Discovery, scanAllFiles ? null : paths, token);
         }
-        else if (full && _scanner is not null)
+        else if (scanAllFiles && _scanner is not null)
         {
             files = new FileSystemSnapshot(await _scanner.ScanAsync(options.Value.Discovery, token), []);
         }

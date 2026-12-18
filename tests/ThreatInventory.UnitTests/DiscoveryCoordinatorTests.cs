@@ -177,6 +177,26 @@ public sealed class DiscoveryCoordinatorTests
     }
 
     [Fact]
+    public async Task WatcherOverflowRecoversEvenDuringManualCooldown()
+    {
+        var store = new StateStore();
+        var scanner = new Scanner
+        {
+            Snapshot = new([App(DiscoverySource.FileSystem, "Editor", "1.2", Executable)], [])
+        };
+        var coordinator = Coordinator(new Collector(), scanner, store, new Clock());
+        Assert.True(await coordinator.TryTriggerDiscoveryAsync());
+        Assert.Single(store.State.Apps);
+        Assert.False(await coordinator.TryTriggerDiscoveryAsync());
+
+        scanner.Snapshot = new([], []);
+        await coordinator.ApplyInstallChangesAsync([new("", false) { Source = DiscoverySource.FileSystem }]);
+        Assert.Equal(2, scanner.Calls);
+        Assert.Null(scanner.Paths);
+        Assert.Empty(store.State.Apps);
+    }
+
+    [Fact]
     public async Task WatcherWithNoEventsStopsOnCancellation()
     {
         var source = new SignalSource([]);

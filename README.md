@@ -29,6 +29,7 @@ The `ThreatInventory` configuration section supports `Discovery:ScanRoots`
 MCP, and local control. Windows discovery runs at startup and on
 `Schedule:FullDiscoveryInterval` (default: one day). Registry, Windows Event Log,
 and filesystem changes trigger debounced, incremental discovery between full scans.
+If filesystem notifications overflow, the worker rescans the configured roots.
 Linux discovery, vulnerability checks, notifications, and endpoints are not yet implemented.
 
 On Windows, set `Discovery:ScanRoots` to a list of fully qualified directories,
