@@ -108,6 +108,7 @@ public sealed class McpUpdateToolsTests
     private sealed class UnusedScanTrigger : IIntelligenceScanTrigger, IDiscoveryScanTrigger
     {
         public bool TryTrigger() => throw new NotSupportedException();
+        public bool TryQueueDiscovery() => throw new NotSupportedException();
     }
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider

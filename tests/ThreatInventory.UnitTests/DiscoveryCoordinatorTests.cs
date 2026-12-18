@@ -225,14 +225,14 @@ public sealed class DiscoveryCoordinatorTests
         try
         {
             await schedule.Timers.Reader.ReadAsync(timeout.Token);
-            Assert.False(worker.TryTrigger());
+            Assert.False(worker.TryQueueDiscovery());
             registry.BlockOn = settle.Task;
             registry.OnCollect = () => running.SetResult();
             clock.Advance(TimeSpan.FromMinutes(5));
 
-            Assert.True(worker.TryTrigger());
+            Assert.True(worker.TryQueueDiscovery());
             await running.Task.WaitAsync(timeout.Token);
-            Assert.False(worker.TryTrigger());
+            Assert.False(worker.TryQueueDiscovery());
             Assert.Equal(2, registry.Calls);
         }
         finally

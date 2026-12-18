@@ -209,6 +209,7 @@ public sealed class McpHttpTests
     {
         private int _requested;
         public bool TryTrigger() => Interlocked.Exchange(ref _requested, 1) == 0;
+        public bool TryQueueDiscovery() => TryTrigger();
     }
 
     private sealed class MonitoringService : IHostedService

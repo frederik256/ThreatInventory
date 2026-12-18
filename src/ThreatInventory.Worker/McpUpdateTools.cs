@@ -62,7 +62,7 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
         kind?.ToLowerInvariant() switch
         {
             "intelligence" => new(intelligence.TryTrigger()),
-            "discovery" => new(discovery.TryTrigger()),
+            "discovery" => new(discovery.TryQueueDiscovery()),
             _ => throw new McpException("Scan kind must be intelligence or discovery.")
         };
 

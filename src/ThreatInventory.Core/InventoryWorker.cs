@@ -1,4 +1,3 @@
-using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ThreatInventory.Core.Abstractions;
@@ -7,7 +6,7 @@ namespace ThreatInventory.Core;
 
 public interface IDiscoveryScanTrigger
 {
-    bool TryTrigger();
+    bool TryQueueDiscovery();
 }
 
 public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCoordinator? discovery = null,
@@ -15,9 +14,15 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
 {
     private static readonly TimeSpan MaxScheduleDelay = TimeSpan.FromDays(30);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
-    private readonly Channel<bool> _requests = Channel.CreateBounded<bool>(1);
+    private readonly SemaphoreSlim _manualScan = new(0, 1);
 
-    public bool TryTrigger() => discovery?.CanTriggerDiscovery() == true && _requests.Writer.TryWrite(true);
+    public bool TryQueueDiscovery()
+    {
+        if (discovery is null || !discovery.TryReserveFullDiscovery(respectCooldown: true))
+            return false;
+        _manualScan.Release();
+        return true;
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -28,23 +33,16 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
             return;
         }
 
-        try
-        {
-            await Task.WhenAll(WatchInstallsAsync(discovery, stoppingToken),
-                ScheduleDiscoveryAsync(discovery, stoppingToken), RunRequestedDiscoveryAsync(discovery, stoppingToken));
-        }
-        finally
-        {
-            _requests.Writer.TryComplete();
-        }
+        await Task.WhenAll(WatchInstallsAsync(discovery, stoppingToken), ScheduleDiscoveryAsync(discovery, stoppingToken),
+            RunManualScansAsync(discovery, stoppingToken));
     }
 
-    private async Task RunRequestedDiscoveryAsync(DiscoveryCoordinator coordinator, CancellationToken token)
+    private async Task RunManualScansAsync(DiscoveryCoordinator coordinator, CancellationToken token)
     {
-        while (await _requests.Reader.WaitToReadAsync(token))
+        while (!token.IsCancellationRequested)
         {
-            try { await RunDiscoveryAsync(() => coordinator.TryTriggerDiscoveryAsync(token)); }
-            finally { _requests.Reader.TryRead(out _); }
+            await _manualScan.WaitAsync(token);
+            await RunDiscoveryAsync(() => coordinator.RunReservedFullDiscoveryAsync(token));
         }
     }
 

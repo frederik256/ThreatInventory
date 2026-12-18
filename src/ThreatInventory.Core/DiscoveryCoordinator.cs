@@ -23,30 +23,37 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
     public Task<bool> TryTriggerDiscoveryAsync(CancellationToken cancellationToken = default) =>
         TryFullDiscoveryAsync(respectCooldown: true, cancellationToken);
 
-    internal bool CanTriggerDiscovery()
+    internal async Task<bool> TryFullDiscoveryAsync(bool respectCooldown, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!TryReserveFullDiscovery(respectCooldown))
+            return false;
+        await RunReservedFullDiscoveryAsync(cancellationToken);
+        return true;
+    }
+
+    internal bool TryReserveFullDiscovery(bool respectCooldown)
     {
         if (!IsAvailable || !_scan.Wait(0))
             return false;
-        try { return !IsCoolingDown; }
-        finally { _scan.Release(); }
+        if (!respectCooldown || _lastFull is not { } finished ||
+            clock.GetElapsedTime(finished) >= options.Value.Schedule.TriggerCooldown)
+            return true;
+        _scan.Release();
+        return false;
     }
 
-    private bool IsCoolingDown => _lastFull is { } finished &&
-        clock.GetElapsedTime(finished) < options.Value.Schedule.TriggerCooldown;
-
-    internal async Task<bool> TryFullDiscoveryAsync(bool respectCooldown, CancellationToken cancellationToken)
+    internal async Task RunReservedFullDiscoveryAsync(CancellationToken cancellationToken)
     {
-        if (!IsAvailable || !await _scan.WaitAsync(0, cancellationToken))
-            return false;
         try
         {
-            if (respectCooldown && IsCoolingDown)
-                return false;
-            try { await RefreshAsync(true, [], cancellationToken); }
-            finally { _lastFull = clock.GetTimestamp(); }
-            return true;
+            await RefreshAsync(true, [], cancellationToken);
         }
-        finally { _scan.Release(); }
+        finally
+        {
+            _lastFull = clock.GetTimestamp();
+            _scan.Release();
+        }
     }
 
     public async Task ApplyInstallChangesAsync(IReadOnlyList<InstallChange> changes,

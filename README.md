@@ -14,13 +14,14 @@ and exposes actionable updates over a read-only MCP interface.
 - `src/ThreatInventory.Worker`: executable host and service lifetime configuration.
   The same host supports the Windows Service Control Manager and Linux systemd
   when launched by them, or runs in the console for development.
+- `src/ThreatInventory.Cli`: the `threatinv` command-line client for local administrators.
 - `tests/ThreatInventory.UnitTests`: xUnit tests of worker lifecycle and core behavior.
 - `tests/ThreatInventory.IntegrationTests`: xUnit tests with
   [Testcontainers for .NET](https://dotnet.testcontainers.org/). Tests use nginx
   for an HTTP smoke test, WireMock for intelligence feeds, and Mailpit for SMTP
   delivery. MCP integration tests use real loopback Kestrel without containers.
 - `tests/ThreatInventory.E2ETests`: xUnit tests that launch the built worker as a
-  separate process and verify startup and MCP with the official C# client.
+  separate process and exercise both the CLI and MCP with the official C# client.
 
 ## Core configuration and storage
 
@@ -59,6 +60,53 @@ live file and retain the previous file as a restricted `.bak` backup.
 On Linux, an optional systemd `LoadCredential=secrets.json:…`
 supplies the same versioned secrets JSON as a read-only override. Rotate it
 at the credential source rather than through the store.
+
+## Local administration with `threatinv`
+
+Build the solution, then run the `threatinv` executable from the CLI project's
+output directory (`src/ThreatInventory.Cli/bin/Release/net10.0/`, with `.exe` on
+Windows). Start the worker before using the CLI. Run `threatinv --help` or
+`threatinv <command> --help` for options. Commands show tables by default;
+add `--json` for scriptable output. Errors return a nonzero exit code.
+
+| Command | What it does |
+| --- | --- |
+| `status` | Show service health, application and finding counts, and last and estimated next scans when available. |
+| `inventory [--name TEXT] [--vendor TEXT] [--path TEXT]` | List installed software. Filters match substrings and can be combined. |
+| `findings [--status active\|snoozed\|resolved\|all] [--severity low\|medium\|high\|critical] [--type cve\|eol\|outdated]` | List findings. Defaults to active findings. |
+| `scan [--target discovery\|intel\|all]` | Queue a scan and report which targets accepted the request. Defaults to both; an active scan or cooldown can prevent queuing. Discovery is currently Windows-only. |
+| `snooze ID --reason TEXT --until EXPIRY` | Suppress a finding until a future ISO 8601 timestamp with an offset, or for a duration such as `7d`, `8h`, or `30m`. |
+| `unsnooze ID` | Remove a finding's snooze. |
+| `secret set [--smtp-password] [--mcp-bearer-token] [--from-stdin]` | Set or rotate the selected credentials, preserving ones you didn't select. |
+| `config` | Show effective non-secret configuration, validation, and whether each credential is set. |
+
+The control API is separate from MCP and does not listen on TCP. Full inventory
+and filesystem paths are only available on the admin channel.
+If the control endpoint cannot start, the worker logs the error and continues
+scheduled scans. Resolve the endpoint issue and restart the worker to restore CLI access.
+
+- **Windows:** Run the CLI in an elevated terminal. The local named pipe is
+  `ThreatInventory` by default and grants access to Administrators, LocalSystem
+  and the worker's own identity, as well as the configured service account if
+  one is specified. Use `--pipe NAME` if the worker is
+  configured with a different `ThreatInventory:ControlPipe:PipeName`. If a
+  dedicated service account owns the pipe, set the CLI environment variable
+  `ThreatInventory__ServiceAccount` to that account so the CLI can verify its
+  identity before sending credentials.
+- **Linux:** Run as root or the dedicated service account. The socket is
+  service-owned with mode `0600` in a private directory, at
+  `<DataDirectory>/control.sock` by default. When running the CLI as a different
+  account than the worker, pass `--socket /trusted/service/path/control.sock`
+  explicitly; the default path is relative to the CLI user's data directory.
+  Set `ThreatInventory:ControlPipe:UnixSocketPath` on the worker to change the
+  endpoint. Use a dedicated, service-owned `0700` directory under a trusted
+  path, not a shared directory such as `/tmp`.
+
+For example, `threatinv findings --severity high --json` lists high-severity
+active findings. `threatinv secret set --smtp-password` prompts for the password
+without echoing it. To automate provisioning, use `--from-stdin` and supply one
+non-empty line per selected credential: SMTP password first, then MCP bearer
+token if both are selected. Never put credential values in command arguments.
 
 ## Action-only SMTP alerts
 
@@ -152,9 +200,9 @@ incomplete headers time out after five seconds; request bodies must sustain
 change the listener.
 
 Generate a high-entropy token (for example, 32 random bytes encoded as 64 hex
-characters). Using the admin provisioning approach described above, save
-it in `ThreatInventorySecrets.McpBearerToken` while preserving the existing
-SMTP password. For systemd `LoadCredential`, use `mcpBearerToken` at the
+characters). Run `threatinv secret set --mcp-bearer-token` as an administrator
+to save it in the protected store without changing the existing SMTP password.
+For systemd `LoadCredential`, use `mcpBearerToken` at the
 credential source. The worker reads the protected token at startup; restart
 after provisioning or rotation. A missing or invalid token leaves MCP off.
 If the listener cannot bind, monitoring and alerts continue without MCP.

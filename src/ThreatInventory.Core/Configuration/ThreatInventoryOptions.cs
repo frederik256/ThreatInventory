@@ -19,6 +19,7 @@ public sealed class ThreatInventoryOptions
 
     internal string ResolvedStatePath => StatePath ?? Path.Combine(DataDirectory, "state.json");
     internal string ResolvedSecretsPath => SecretsPath ?? Path.Combine(DataDirectory, "secrets.dat");
+    internal string ResolvedUnixSocketPath => ControlPipe.UnixSocketPath ?? Path.Combine(DataDirectory, "control.sock");
 
     private static string GetDefaultDataDirectory()
     {
