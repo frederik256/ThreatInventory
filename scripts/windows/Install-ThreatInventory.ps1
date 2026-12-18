@@ -148,6 +148,32 @@ function Stop-InstalledService {
     }
 }
 
+function Get-InstallerConfiguration {
+    param([string] $Path)
+    $config = [pscustomobject]@{}
+    if (Test-Path -LiteralPath $Path) {
+        $item = Get-Item -LiteralPath $Path -Force
+        Assert-PlainItem $item
+        if ($item.PSIsContainer) { throw 'Expected a Windows service settings file.' }
+        $json = Get-Content -LiteralPath $Path -Raw
+        $pattern = '"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/'
+        $json = [regex]::Replace($json, $pattern, {
+            param($match)
+            if ($match.Value.StartsWith('/')) { ' ' } else { $match.Value }
+        })
+        if (-not $json.TrimStart().StartsWith('{')) {
+            throw 'Windows service settings must contain a JSON object.'
+        }
+        $config = ConvertFrom-Json -InputObject $json
+    }
+    if ($null -eq $config.ThreatInventory) {
+        $config | Add-Member -NotePropertyName ThreatInventory -NotePropertyValue ([pscustomobject]@{}) -Force
+    } elseif ($config.ThreatInventory -isnot [pscustomobject]) {
+        throw 'The ThreatInventory settings section must be a JSON object.'
+    }
+    return $config
+}
+
 $existing = Get-CimInstance -ClassName Win32_Service -Filter "Name='$serviceName'"
 if ($existing -and $existing.PathName -ine $imagePath) {
     throw "Refusing to modify an existing $serviceName service with an unexpected executable path."
@@ -190,33 +216,7 @@ if (-not ($workerItems | Where-Object { $_.FullName -eq (Join-Path $workerSource
     throw 'Publish both Windows executables before running this installer.'
 }
 
-if (-not $PSCmdlet.ShouldProcess($serviceName, 'Install or refresh the Windows service')) { return }
-if ($existing) {
-    Stop-InstalledService -Name $serviceName -Confirm:$false
-} else {
-    # Register first so Windows can resolve the virtual account SID, but do not start it yet.
-    New-Service -Name $serviceName -BinaryPathName $imagePath -StartupType Disabled | Out-Null
-}
-$serviceSid = [Security.Principal.NTAccount]::new($account).Translate([Security.Principal.SecurityIdentifier])
-
-Initialize-PrivateDirectory -Path $installRoot -ServiceRights ReadAndExecute
-Initialize-PrivateDirectory -Path $workerRoot -ServiceRights ReadAndExecute
-Initialize-PrivateDirectory -Path $cliRoot -ServiceRights ReadAndExecute
-Initialize-PrivateDirectory -Path $storageRoot -ServiceRights ReadAndExecute
-# FilePermissionEnforcer renews the state and secrets ACLs at runtime.
-Initialize-PrivateDirectory -Path $dataRoot -ServiceRights 'Modify, ChangePermissions'
-Initialize-PrivateDirectory -Path $secretsRoot -ServiceRights 'Modify, ChangePermissions'
-Initialize-PrivateDirectory -Path $logRoot -ServiceRights Modify
-Copy-PublishItem -Source $workerSource.FullName.TrimEnd('\') -Destination $workerRoot -Items $workerItems
-Copy-PublishItem -Source $cliSource.FullName.TrimEnd('\') -Destination $cliRoot -Items $cliItems
-
-$config = if (Test-Path -LiteralPath $configPath) {
-    Assert-PlainItem (Get-Item -LiteralPath $configPath -Force)
-    Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
-} else { [pscustomobject]@{} }
-if ($null -eq $config.ThreatInventory) {
-    $config | Add-Member -NotePropertyName ThreatInventory -NotePropertyValue ([pscustomobject]@{}) -Force
-}
+$config = Get-InstallerConfiguration -Path $configPath
 $config.ThreatInventory | Add-Member -NotePropertyName DataDirectory -NotePropertyValue $dataRoot -Force
 if ($null -eq $config.ThreatInventory.StatePath) {
     $config.ThreatInventory | Add-Member -NotePropertyName StatePath -NotePropertyValue (Join-Path $dataRoot 'state.json') -Force
@@ -225,16 +225,63 @@ if ($null -eq $config.ThreatInventory.SecretsPath) {
     $config.ThreatInventory | Add-Member -NotePropertyName SecretsPath -NotePropertyValue (Join-Path $secretsRoot 'secrets.dat') -Force
 }
 $config.ThreatInventory | Add-Member -NotePropertyName ServiceAccount -NotePropertyValue $account -Force
-$config | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $configPath -Encoding UTF8
-Set-Acl -LiteralPath $configPath -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
+$configJson = ConvertTo-Json -InputObject $config -Depth 100 -WarningAction Stop
 
-if (-not [Diagnostics.EventLog]::SourceExists('ThreatInventory.Worker')) {
-    [Diagnostics.EventLog]::CreateEventSource('ThreatInventory.Worker', 'Application')
+if (-not $PSCmdlet.ShouldProcess($serviceName, 'Install or refresh the Windows service')) { return }
+$restoreService = $existing -and $existing.Started
+try {
+    if ($existing) {
+        Stop-InstalledService -Name $serviceName -Confirm:$false
+    } else {
+        # Register first so Windows can resolve the virtual account SID, but do not start it yet.
+        New-Service -Name $serviceName -BinaryPathName $imagePath -StartupType Disabled | Out-Null
+    }
+    $serviceSid = [Security.Principal.NTAccount]::new($account).Translate([Security.Principal.SecurityIdentifier])
+
+    Initialize-PrivateDirectory -Path $installRoot -ServiceRights ReadAndExecute
+    Initialize-PrivateDirectory -Path $workerRoot -ServiceRights ReadAndExecute
+    Initialize-PrivateDirectory -Path $cliRoot -ServiceRights ReadAndExecute
+    Initialize-PrivateDirectory -Path $storageRoot -ServiceRights ReadAndExecute
+    # FilePermissionEnforcer renews the state and secrets ACLs at runtime.
+    Initialize-PrivateDirectory -Path $dataRoot -ServiceRights 'Modify, ChangePermissions'
+    Initialize-PrivateDirectory -Path $secretsRoot -ServiceRights 'Modify, ChangePermissions'
+    Initialize-PrivateDirectory -Path $logRoot -ServiceRights Modify
+    Copy-PublishItem -Source $workerSource.FullName.TrimEnd('\') -Destination $workerRoot -Items $workerItems
+    Copy-PublishItem -Source $cliSource.FullName.TrimEnd('\') -Destination $cliRoot -Items $cliItems
+
+    $stagedConfig = Join-Path $workerRoot ('.appsettings-' + [guid]::NewGuid() + '.tmp')
+    try {
+        Set-Content -LiteralPath $stagedConfig -Value $configJson -Encoding UTF8
+        Set-Acl -LiteralPath $stagedConfig -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
+        if (Test-Path -LiteralPath $configPath) {
+            Set-Acl -LiteralPath $configPath -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
+            [IO.File]::Replace($stagedConfig, $configPath, $null)
+        } else {
+            [IO.File]::Move($stagedConfig, $configPath)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $stagedConfig) {
+            Remove-Item -LiteralPath $stagedConfig -Force
+        }
+    }
+
+    if (-not [Diagnostics.EventLog]::SourceExists('ThreatInventory.Worker')) {
+        [Diagnostics.EventLog]::CreateEventSource('ThreatInventory.Worker', 'Application')
+    }
+    Invoke-ServiceControl -Arguments @('config', $serviceName, 'obj=', $account, 'start=', 'auto')
+    Invoke-ServiceControl -Arguments @('failure', $serviceName, 'reset=', '86400', 'actions=', 'restart/60000/restart/120000/restart/300000')
+    Invoke-ServiceControl -Arguments @('failureflag', $serviceName, '1')
+    [Environment]::SetEnvironmentVariable($accountVariable, $account, 'Machine')
+    [Environment]::SetEnvironmentVariable($accountVariable, $account, 'Process')
+    Start-Service -Name $serviceName
+} catch {
+    if ($restoreService) {
+        try {
+            Start-Service -Name $serviceName
+        } catch {
+            Write-Warning "Could not restart $serviceName after the installation failed: $_"
+        }
+    }
+    throw
 }
-Invoke-ServiceControl -Arguments @('config', $serviceName, 'obj=', $account, 'start=', 'auto')
-Invoke-ServiceControl -Arguments @('failure', $serviceName, 'reset=', '86400', 'actions=', 'restart/60000/restart/120000/restart/300000')
-Invoke-ServiceControl -Arguments @('failureflag', $serviceName, '1')
-[Environment]::SetEnvironmentVariable($accountVariable, $account, 'Machine')
-[Environment]::SetEnvironmentVariable($accountVariable, $account, 'Process')
-Start-Service -Name $serviceName
 Write-Output "Installed $serviceName. Run the elevated CLI at $(Join-Path $cliRoot 'threatinv.exe')."
