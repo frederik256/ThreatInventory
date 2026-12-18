@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Control;
 using ThreatInventory.Core.Models;
 
 namespace ThreatInventory.Core.Intelligence;
@@ -8,9 +9,13 @@ namespace ThreatInventory.Core.Intelligence;
 public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntelligenceFeed> feeds, TimeProvider clock,
     ILogger<IntelligenceEngine> logger)
 {
-    public async Task RunAsync(CancellationToken cancellationToken = default)
+    public Task RunAsync(CancellationToken cancellationToken = default) => RunAsync(null, cancellationToken);
+
+    internal async Task RunAsync(ScanProgressTracker.Run? run, CancellationToken cancellationToken)
     {
+        run?.StartPhase(0, 1);
         var original = await store.LoadAsync(cancellationToken).ConfigureAwait(false);
+        run?.CompletePhase(0);
         if (original.Apps.Count == 0)
             return;
 
@@ -24,7 +29,9 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         var incompleteApps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var releaseFeeds = 0;
         var completedReleaseFeeds = 0;
-        foreach (var feed in feeds)
+        var configuredFeeds = feeds.ToArray();
+        run?.StartPhase(1, configuredFeeds.Length);
+        foreach (var feed in configuredFeeds)
         {
             var suppliesReleases = feed is IVendorReleaseFeed or EndOfLifeFeed;
             if (suppliesReleases)
@@ -53,8 +60,11 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             {
                 logger.LogWarning("Intelligence feed {Feed} could not be refreshed.", feed.Name);
             }
+            run?.Advance(1);
         }
+        run?.CompletePhase(1);
 
+        run?.StartPhase(2, 1);
         var now = clock.GetUtcNow();
         var matches = results.SelectMany(result => result.Findings).Where(finding => groups.ContainsKey(finding.AppId))
             .SelectMany(finding => groups[finding.AppId].Select(app => finding with
@@ -72,6 +82,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             StringComparer.OrdinalIgnoreCase);
         await store.UpdateAsync(current => Reconcile(current, now, previous, kev, matches, releases, cache,
             completed, incompleteApps, releaseFeeds == completedReleaseFeeds, releaseFeeds > 0), cancellationToken).ConfigureAwait(false);
+        run?.CompletePhase(2);
     }
 
     private static ThreatInventoryState Reconcile(ThreatInventoryState current, DateTimeOffset now,

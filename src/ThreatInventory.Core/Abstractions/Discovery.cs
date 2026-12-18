@@ -25,6 +25,12 @@ public interface IScopedFileSystemScanner : IFileSystemScanner
         CancellationToken cancellationToken);
 }
 
+public interface IReportingFileSystemScanner : IScopedFileSystemScanner
+{
+    Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+        Action? fileProcessed, CancellationToken cancellationToken);
+}
+
 public sealed record FileSystemSnapshot(IReadOnlyList<InstalledApp> Apps, IReadOnlyList<string> UnreadablePaths);
 
 public interface IInstallWatcher

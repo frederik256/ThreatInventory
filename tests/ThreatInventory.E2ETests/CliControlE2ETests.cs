@@ -94,6 +94,7 @@ public sealed class CliControlE2ETests
             workerInfo.Environment["ThreatInventory__ControlPipe__UnixSocketPath"] = socketPath;
             workerInfo.Environment["ThreatInventory__ControlPipe__PipeName"] = pipeName;
             workerInfo.Environment["ThreatInventory__Discovery__ScanRoots__0"] = scanRoot.FullName;
+            workerInfo.Environment["ThreatInventory__Schedule__TriggerCooldown"] = "00:00:00.001";
             workerInfo.Environment.Remove("CREDENTIALS_DIRECTORY");
             if (serviceAccount is not null)
                 workerInfo.Environment["ThreatInventory__ServiceAccount"] = serviceAccount;
@@ -131,6 +132,26 @@ public sealed class CliControlE2ETests
 
                 Assert.Contains("running", (await RunCliAsync(null, "status")).Output);
                 Assert.Equal("running", (await RunJsonAsync("status")).GetProperty("service").GetString());
+                using (var watch = StartCli("status", "--watch", "--json"))
+                {
+                    try
+                    {
+                        for (var index = 0; index < 2; index++)
+                        {
+                            var snapshot = await watch.StandardOutput.ReadLineAsync(token);
+                            Assert.NotNull(snapshot);
+                            var data = JsonSerializer.Deserialize<JsonElement>(snapshot);
+                            Assert.Equal("running", data.GetProperty("service").GetString());
+                            Assert.Equal(JsonValueKind.Array, data.GetProperty("activity").ValueKind);
+                        }
+                    }
+                    finally
+                    {
+                        if (!watch.HasExited)
+                            watch.Kill(entireProcessTree: true);
+                        await watch.WaitForExitAsync(token);
+                    }
+                }
                 var inventory = await RunCliAsync(null, "inventory", "--name", "fixture", "--vendor", "test", "--path", directory.FullName);
                 Assert.Contains("Application", inventory.Output);
                 Assert.Contains("CLI Fixture", inventory.Output);
@@ -178,6 +199,14 @@ public sealed class CliControlE2ETests
 
                 var scan = await RunJsonAsync("scan", "--target", "intel");
                 Assert.True(scan.GetProperty("intelQueued").GetBoolean());
+                var completed = Assert.Single(scan.GetProperty("scans").EnumerateArray());
+                Assert.Equal(scan.GetProperty("intelScanId").GetGuid(), completed.GetProperty("id").GetGuid());
+                Assert.Equal("completed", completed.GetProperty("state").GetString());
+                Assert.All(completed.GetProperty("phases").EnumerateArray(), phase =>
+                    Assert.Contains(phase.GetProperty("state").GetString(), new[] { "completed", "skipped" }));
+                var detached = await RunJsonAsync("scan", "--target", "intel", "--no-wait");
+                Assert.True(detached.GetProperty("intelQueued").GetBoolean());
+                Assert.False(detached.TryGetProperty("scans", out _));
                 Assert.False(workerOutput.IsCompleted);
             }
             finally
@@ -201,16 +230,7 @@ public sealed class CliControlE2ETests
 
         async Task<(int ExitCode, string Output, string Error)> RunCliAsync(string? stdin, params string[] args)
         {
-            var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "threatinv.exe" : "threatinv");
-            var info = StartInfo(executable);
-            info.RedirectStandardInput = true;
-            info.ArgumentList.Add(OperatingSystem.IsWindows() ? "--pipe" : "--socket");
-            info.ArgumentList.Add(OperatingSystem.IsWindows() ? pipeName : socketPath);
-            if (serviceAccount is not null)
-                info.Environment["ThreatInventory__ServiceAccount"] = serviceAccount;
-            foreach (var arg in args)
-                info.ArgumentList.Add(arg);
-            using var cli = Process.Start(info) ?? throw new InvalidOperationException("Could not start CLI.");
+            using var cli = StartCli(args);
             try
             {
                 var stdout = cli.StandardOutput.ReadToEndAsync(token);
@@ -226,6 +246,20 @@ public sealed class CliControlE2ETests
                 if (!cli.HasExited)
                     cli.Kill(entireProcessTree: true);
             }
+        }
+
+        Process StartCli(params string[] args)
+        {
+            var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "threatinv.exe" : "threatinv");
+            var info = StartInfo(executable);
+            info.RedirectStandardInput = true;
+            info.ArgumentList.Add(OperatingSystem.IsWindows() ? "--pipe" : "--socket");
+            info.ArgumentList.Add(OperatingSystem.IsWindows() ? pipeName : socketPath);
+            if (serviceAccount is not null)
+                info.Environment["ThreatInventory__ServiceAccount"] = serviceAccount;
+            foreach (var arg in args)
+                info.ArgumentList.Add(arg);
+            return Process.Start(info) ?? throw new InvalidOperationException("Could not start CLI.");
         }
     }
 

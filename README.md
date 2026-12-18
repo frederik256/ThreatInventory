@@ -74,14 +74,22 @@ add `--json` for scriptable output. Errors return a nonzero exit code.
 
 | Command | What it does |
 | --- | --- |
-| `status` | Show service health, application and finding counts, and last and estimated next scans when available. |
+| `status [--watch]` | Show service health, application and finding counts, scan times, and live scan activity (phase, elapsed time, and items processed). Use `--watch` to refresh until Ctrl+C. |
 | `inventory [--name TEXT] [--vendor TEXT] [--path TEXT]` | List installed software. Filters match substrings and can be combined. |
 | `findings [--status active\|snoozed\|resolved\|all] [--severity low\|medium\|high\|critical] [--type cve\|eol\|outdated]` | List findings. Defaults to active findings. |
-| `scan [--target discovery\|intel\|all]` | Queue a scan and report which targets accepted the request. Defaults to both; an active scan or cooldown can prevent queuing. Discovery is currently Windows-only. |
+| `scan [--target discovery\|intel\|all] [--no-wait]` | Queue a scan and show per-phase progress until it finishes. Defaults to both; an active scan or cooldown can prevent queuing. Discovery is currently Windows-only. Use `--no-wait` to return as soon as the service accepts the request. |
 | `snooze ID --reason TEXT --until EXPIRY` | Suppress a finding until a future ISO 8601 timestamp with an offset, or for a duration such as `7d`, `8h`, or `30m`. |
 | `unsnooze ID` | Remove a finding's snooze. |
 | `secret set [--smtp-password] [--mcp-bearer-token] [--from-stdin]` | Set or rotate the selected credentials, preserving ones you didn't select. |
 | `config` | Show effective non-secret configuration, validation, and whether each credential is set. |
+
+Progress counts are work units (for example, collectors or feeds), not elapsed-time
+estimates. The filesystem phase shows how many files have been processed, with an
+indeterminate bar because the total is not known in advance. Ctrl+C stops watching
+or waiting; it does not cancel work in the service. When stdout is redirected, watch prints snapshots instead of an
+animated panel, and scan prints only the final result. `status --watch --json`
+emits one JSON object per line; `scan --json` emits one result with the final
+scan states. Use `scan --no-wait --json` for the immediate queue acknowledgment.
 
 The control API is separate from MCP and does not listen on TCP. Full inventory
 and filesystem paths are only available on the admin channel.

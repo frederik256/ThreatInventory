@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Spectre.Console;
+using ThreatInventory.Core.Control;
 
 namespace ThreatInventory.Cli;
 
@@ -9,6 +10,9 @@ public static class ControlOutput
     {
         switch (command)
         {
+            case "status":
+                console.Write(Status(data));
+                break;
             case "inventory":
                 WriteRows(console, data, "No matching applications.",
                     ("Application", "productName"), ("Version", "installedVersion"),
@@ -24,6 +28,48 @@ public static class ControlOutput
                 break;
         }
     }
+
+    internal static Rows Status(JsonElement data)
+    {
+        var table = new Table().AddColumns("Setting", "Value");
+        AddProperties(table, data, "", "activity");
+        if (!data.TryGetProperty("activity", out var activity))
+            return new Rows(table, new Text("Scan activity is not available from this service."));
+
+        var runs = LiveScanOutput.ReadRuns(activity);
+        if (runs.Length == 0)
+            return new Rows(table, new Text("No scans running."));
+
+        var scans = new Table().AddColumns("Scan", "Current phase", "Elapsed", "Items processed", "Phase progress");
+        foreach (var run in runs)
+        {
+            var phase = run.Phases.FirstOrDefault(p => p.State == "running");
+            var phaseName = phase?.Name ?? (run.State == "queued" ? "Queued" : "Between phases");
+            var completed = run.Phases.Count(p => p.State is "completed" or "skipped");
+            scans.AddRow(new Text(Target(run.Target)), new Text(Safe(phaseName)), new Text(Elapsed(run)),
+                new Text(phase is null ? "—" : Units(phase)), new Text(phase?.Total is null
+                    ? $"{completed}/{run.Phases.Length} phases completed"
+                    : $"{Percent(phase)}% · {completed}/{run.Phases.Length} phases completed"));
+        }
+        return new Rows(table, scans);
+    }
+
+    internal static string Target(string target) => target switch
+    {
+        "discovery" => "Discovery",
+        "intel" => "Intelligence",
+        _ => Safe(target)
+    };
+
+    internal static string Elapsed(ScanProgressSnapshot run) =>
+        TimeSpan.FromSeconds(Math.Floor(run.ElapsedSeconds)).ToString("c");
+
+    internal static int Percent(ScanPhaseProgress phase) => phase.State == "completed" ? 100 :
+        phase.Total is > 0 ? (int)Math.Clamp(100L * phase.Processed / phase.Total.Value, 0, 100) : 0;
+
+    internal static string Units(ScanPhaseProgress phase) =>
+        phase.Total is { } total ? $"{phase.Processed}/{total} {Safe(phase.Unit)}" :
+        phase.State is "pending" or "skipped" ? "—" : $"{phase.Processed} {Safe(phase.Unit)}";
 
     private static void WriteFindings(IAnsiConsole console, JsonElement data)
     {
@@ -65,10 +111,12 @@ public static class ControlOutput
     private static string Cell(JsonElement row, string property) =>
         row.TryGetProperty(property, out var value) ? Format(value) : "—";
 
-    private static void AddProperties(Table table, JsonElement data, string prefix)
+    private static void AddProperties(Table table, JsonElement data, string prefix, string? skip = null)
     {
         foreach (var property in data.EnumerateObject())
         {
+            if (skip is not null && property.NameEquals(skip))
+                continue;
             var name = prefix + property.Name;
             if (property.Value.ValueKind == JsonValueKind.Object && property.Value.EnumerateObject().Any())
                 AddProperties(table, property.Value, name + ".");

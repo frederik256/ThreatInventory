@@ -51,7 +51,7 @@ internal sealed class ScanFileSystem : IScanFileSystem
 }
 
 internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVersionInfoReader reader,
-    ILogger<WindowsFileSystemScanner> logger) : IScopedFileSystemScanner
+    ILogger<WindowsFileSystemScanner> logger) : IReportingFileSystemScanner
 {
     private const int MaxDirectoryDepth = 256;
 
@@ -59,8 +59,11 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
         CancellationToken cancellationToken = default) =>
         (await ScanSnapshotAsync(options, null, cancellationToken)).Apps;
 
+    public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+        CancellationToken cancellationToken) => ScanSnapshotAsync(options, paths, null, cancellationToken);
+
     public async Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
-        CancellationToken cancellationToken)
+        Action? fileProcessed, CancellationToken cancellationToken)
     {
         var policy = new ScanPaths(options);
         var targets = (paths ?? options.ScanRoots).Select(Path.GetFullPath).Select(Path.TrimEndingDirectorySeparator)
@@ -110,7 +113,11 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                 }
                 catch (Exception ex) when (IsMissing(ex)) { }
                 catch (Exception ex) when (IsInaccessible(ex)) { Inaccessible(path, ex); }
-                finally { gate.Release(); }
+                finally
+                {
+                    gate.Release();
+                    fileProcessed?.Invoke();
+                }
             });
         }, cancellationToken)));
         return new FileSystemSnapshot(apps.ToArray(), unreadable.ToArray());

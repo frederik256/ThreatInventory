@@ -14,6 +14,7 @@ public sealed record ControlRequest(string Command)
     public string? Severity { get; init; }
     public string? Type { get; init; }
     public string? Target { get; init; }
+    public Guid[]? ScanIds { get; init; }
     public string? FindingId { get; init; }
     public string? Reason { get; init; }
     public DateTimeOffset? UntilUtc { get; init; }
