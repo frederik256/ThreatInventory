@@ -5,6 +5,11 @@ namespace ThreatInventory.Platform.Windows;
 
 internal sealed class ScanPaths(DiscoveryOptions options)
 {
+    private static readonly HashSet<string> ProgramExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".dll", ".sys", ".ocx", ".scr", ".cpl", ".drv", ".efi"
+    };
+
     private readonly string[] _excluded = options.ExcludePaths.Where(Path.IsPathFullyQualified)
         .Select(Path.GetFullPath).ToArray();
     private readonly string[] _roots = options.ScanRoots.Select(Path.GetFullPath).ToArray();
@@ -13,6 +18,9 @@ internal sealed class ScanPaths(DiscoveryOptions options)
         ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     internal static StringComparer Comparer => OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    internal static bool IsProgramFile(string path) =>
+        ProgramExtensions.GetAlternateLookup<ReadOnlySpan<char>>().Contains(Path.GetExtension(path.AsSpan()));
 
     internal static bool Contains(string directory, string path)
     {

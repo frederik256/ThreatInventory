@@ -44,7 +44,7 @@ public sealed class DiscoveryOptions
         ? [Environment.GetFolderPath(Environment.SpecialFolder.Windows)]
         : [];
     public List<string> ExcludeGlobs { get; set; } = [];
-    public int MaxConcurrencyPerDisk { get; set; } = 2;
+    public int MaxConcurrencyPerDisk { get; set; } = 4;
     public int MaxPeHeaderReadBytes { get; set; } = 64 * 1024;
     public bool SkipReparsePoints { get; set; } = true;
 

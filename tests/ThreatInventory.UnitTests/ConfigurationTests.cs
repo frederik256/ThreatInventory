@@ -20,6 +20,7 @@ public sealed class ConfigurationTests
         Assert.Equal(OperatingSystem.IsWindows() ? Path.GetPathRoot(Environment.SystemDirectory) : "/",
             Assert.Single(options.Discovery.ScanRoots));
         Assert.True(options.Discovery.SkipReparsePoints);
+        Assert.Equal(4, options.Discovery.MaxConcurrencyPerDisk);
         Assert.Equal(TimeSpan.FromHours(2), options.Schedule.IntelInterval);
         Assert.Equal("127.0.0.1", options.Mcp.ListenAddress);
         Assert.False(options.Mcp.EnableNetBirdOverlay);

@@ -96,8 +96,6 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                 try
                 {
                     using var priority = BackgroundThreadPriority.Enter();
-                    if (options.SkipReparsePoints && HasReparseComponent(path))
-                        return;
                     using var file = fileSystem.Open(path);
                     if (reader.Read(file, options.MaxPeHeaderReadBytes) is not { } info ||
                         (info.ProductVersion ?? info.FileVersion) is not { } version)
@@ -152,7 +150,7 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
             FileAttributes attributes;
             try
             {
-                if (depth == 0 && options.SkipReparsePoints && HasReparseComponent(path))
+                if (depth == 0 && options.SkipReparsePoints && HasReparseParent(path))
                     yield break;
                 attributes = fileSystem.Attributes(path);
                 if (attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -168,7 +166,8 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
             catch (Exception ex) when (IsInaccessible(ex)) { inaccessible(path, ex); yield break; }
             if (!attributes.HasFlag(FileAttributes.Directory))
             {
-                yield return path;
+                if (ScanPaths.IsProgramFile(path))
+                    yield return path;
                 yield break;
             }
             if (depth == MaxDirectoryDepth)
@@ -212,9 +211,9 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
         }
     }
 
-    private bool HasReparseComponent(string path)
+    private bool HasReparseParent(string path)
     {
-        for (var item = path; item is not null; item = Path.GetDirectoryName(item))
+        for (var item = Path.GetDirectoryName(path); item is not null; item = Path.GetDirectoryName(item))
             if (fileSystem.Attributes(item).HasFlag(FileAttributes.ReparsePoint))
                 return true;
         return false;
