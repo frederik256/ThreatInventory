@@ -193,6 +193,17 @@ public sealed class ProductCatalogTests
         Assert.Equal("visual-studio", lookup.Resolve(code with { ProductName = "Visual Studio Microsoft" }));
     }
 
+    [Fact]
+    public void UnrelatedWinGetPublisherDoesNotBlockCoveredFuzzyMatch()
+    {
+        var lookup = new ProductCatalog.Lookup([new("archive-sync", ["Contoso Archive Sync Utility"], "Contoso")],
+            [new("Fabrikam.ArchiveSync", "Contoso Archive Sync", "fabrikam")]);
+        var app = new InstalledApp("app", "Contoso Archive Sync", "1.0");
+
+        Assert.Equal("archive-sync", lookup.Resolve(app with { Vendor = "Contoso" }));
+        Assert.Equal("contoso-archive-sync", lookup.Resolve(app with { Vendor = "Fabrikam" }));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

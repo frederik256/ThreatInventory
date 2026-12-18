@@ -215,7 +215,8 @@ product list, and CISA KEV before matching installed apps. Fuzzy matching
 considers only products from the release and lifecycle lists or explicitly
 configured for OSV. The public WinGet community catalog can add aliases and
 publisher information for those products, but does not add products to check.
-An exact WinGet name prevents a distinct product from matching by similarity.
+An exact WinGet name prevents a distinct product from matching by similarity
+unless the WinGet publisher conflicts with the installed app's publisher.
 Matching ignores architecture and locale suffixes and can match similar name
 tokens. It uses the recorded publisher or, when missing, the embedded signing
 certificate's subject name: a generic name needs a matching publisher, and
