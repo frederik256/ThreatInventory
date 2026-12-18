@@ -142,7 +142,7 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
                 {
                     if ((target.Publishers.Length > 0 && publishers.Length > 0 &&
                          !target.Publishers.Any(publishers.Contains)) ||
-                        (FuzzyProductMatcher.IsGeneric(key) && target.Publishers.Length == 0))
+                        (FuzzyProductMatcher.IsGeneric(key) && target.Publishers.Length == 0 && leaf != key))
                         continue;
                     if (target.Publishers.Length == 0 && publishers.Length > 0)
                     {

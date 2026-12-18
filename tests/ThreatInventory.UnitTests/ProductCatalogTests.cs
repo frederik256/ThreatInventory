@@ -44,6 +44,19 @@ public sealed class ProductCatalogTests
     }
 
     [Fact]
+    public void MatchesGitForWindowsUsingWinGetPublisherForShortLifecycleName()
+    {
+        var lookup = new ProductCatalog.Lookup([new("git", ["Git"])],
+            [new("Git.Git", "Git", "thegitdevelopmentcommunity"),
+             new("Unrelated.Utility", "Git", "unrelated")]);
+        var git = new InstalledApp("git", "Git", "2.50.0.windows.1") { Vendor = "The Git Development Community" };
+
+        Assert.Equal("git", lookup.Resolve(git));
+        Assert.Null(lookup.Resolve(git with { Vendor = null }));
+        Assert.Null(lookup.Resolve(git with { Vendor = "Unrelated" }));
+    }
+
+    [Fact]
     public void DoesNotChooseBetweenEquallyGoodCatalogMatches()
     {
         var lookup = new ProductCatalog.Lookup(
