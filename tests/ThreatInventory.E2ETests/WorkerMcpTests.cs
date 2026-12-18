@@ -30,14 +30,15 @@ public sealed class WorkerMcpTests
             await state.SaveAsync(new()
             {
                 Apps = [
-                    new("private-app-id", "Example Editor", "1.0")
+                    new("private-app-id", "Node.js", "1.0")
                     {
                         Vendor = "internal-vendor",
                         InstallDirectory = @"C:\Users\private-user\secret-app",
                         Evidence = [new(DiscoverySource.Registry, "1.0") { Location = @"HKLM\private-registry-key" }]
                     },
                     new("inventory-only", "Inventory Only App", "2.0"),
-                    new("metadata-leak", @"C:\Users\private-user\misleading.exe", @"\\private-host.internal\file")
+                    new("metadata-leak", @"C:\Users\private-user\misleading.exe", @"\\private-host.internal\file"),
+                    new("hostname-in-metadata", "Editor (private-host.internal)", "3.0")
                 ],
                 Findings = [
                     new("private-internal-id", "private-app-id", FindingType.Vulnerability, FindingSeverity.High)
@@ -56,7 +57,8 @@ public sealed class WorkerMcpTests
                     {
                         AdvisoryUrl = new("https://private-host.internal/secret-advisory"),
                         Freshness = new("private-host.internal", DateTimeOffset.UtcNow)
-                    }
+                    },
+                    new("hostname-finding", "hostname-in-metadata", FindingType.Outdated, FindingSeverity.Low)
                 ]
             });
 
@@ -108,7 +110,7 @@ public sealed class WorkerMcpTests
                 var list = await Call("list_updates", new() { ["limit"] = 1, ["type"] = "KEV" });
                 var update = list.StructuredContent!.Value.GetProperty("updates")[0];
                 var id = update.GetProperty("findingId").GetString()!;
-                Assert.Equal("Example Editor", update.GetProperty("productName").GetString());
+                Assert.Equal("Node.js", update.GetProperty("productName").GetString());
                 Assert.Equal("1.1", update.GetProperty("recommendedVersion").GetString());
                 Assert.Equal("CVE-2025-12345", update.GetProperty("cves")[0].GetString());
                 Assert.Equal("https://osv.dev/vulnerability/CVE-2025-12345", update.GetProperty("advisoryUrl").GetString());
@@ -116,7 +118,7 @@ public sealed class WorkerMcpTests
                 var details = await Call("get_update_details", new() { ["findingId"] = id });
                 Assert.Equal("osv", details.StructuredContent!.Value.GetProperty("freshness").GetProperty("feedName").GetString());
                 var all = await Call("list_updates", new());
-                Assert.Equal(2, all.StructuredContent!.Value.GetProperty("updates").GetArrayLength());
+                Assert.Equal(3, all.StructuredContent!.Value.GetProperty("updates").GetArrayLength());
                 foreach (var response in new[] { list, details, all })
                     foreach (var sensitive in new[] { "private-", "HKLM", "Inventory Only App", "secret-app", "internal-vendor", token })
                         Assert.DoesNotContain(sensitive, response.StructuredContent!.Value.GetRawText(), StringComparison.Ordinal);

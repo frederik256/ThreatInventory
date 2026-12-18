@@ -120,13 +120,22 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
 
     private static string? PublicProduct(string name)
     {
+        if (name.Length > 128 || !ProductPattern().IsMatch(name))
+            return null;
         var words = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (name.Length > 128 || !ProductPattern().IsMatch(name) || words.Any(word =>
-            word.Contains('.') && !word.StartsWith('.') && Uri.CheckHostName(word) != UriHostNameType.Unknown ||
-            word.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase) ||
-            word.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase)))
+        if (words.Any(IsPrivateProductWord))
             return null;
         return string.Join(' ', words);
+    }
+
+    private static bool IsPrivateProductWord(string word)
+    {
+        var label = word.Trim('(', ')', '.');
+        if (label.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase) ||
+            label.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        return label.Contains('.') && Uri.CheckHostName(label) != UriHostNameType.Unknown &&
+            !label.Equals("Node.js", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? PublicVersion(string? value) =>
