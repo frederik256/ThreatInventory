@@ -69,6 +69,36 @@ public sealed class ProductCatalogTests
     }
 
     [Fact]
+    public void DottedWingetPackageDoesNotInheritDotNetLifecycleOrBlockMicrosoftFindings()
+    {
+        var snapshot = new FeedCacheEntry(EndOfLifeFeed.FeedName, DateTimeOffset.UnixEpoch)
+        {
+            Payload = """
+                {"result":[{"name":"dotnet","label":".NET","releases":[
+                    {"name":"8","latest":{"name":"8.0.1"}},
+                    {"name":"6","isEol":true,"latest":{"name":"6.0.36"}}
+                ]}]}
+                """u8.ToArray()
+        };
+        var lookup = new ProductCatalog.Lookup(EndOfLifeFeed.CatalogProducts(snapshot),
+            [new("mpv.net", "mpv.net", "frankskare")]);
+        var dotnet = new InstalledApp("dotnet", "Microsoft .NET", "6.0.36") { Vendor = "Microsoft Corporation" };
+        var mpv = new InstalledApp("mpv", "mpv.net", "6.0.36") { Vendor = "Frank Skare" };
+        var current = new[] { dotnet, mpv }.Select(app => app with { IntelligenceProductKey = lookup.Resolve(app) }).ToArray();
+        Assert.Equal(["dotnet", "mpv-net"], current.Select(app => app.IntelligenceProductKey));
+
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var clock = new Clock();
+        using var http = new FeedHttpClient(new HttpClient(), settings, clock);
+        var lifecycle = new EndOfLifeFeed(http, settings, clock).QueryResolved(current, snapshot);
+
+        var finding = Assert.Single(lifecycle.Findings);
+        Assert.Equal(dotnet.Id, finding.AppId);
+        Assert.Equal(FindingType.EndOfLife, finding.Type);
+        Assert.Equal("8.0.1", finding.RecommendedVersion);
+    }
+
+    [Fact]
     public void DoesNotChooseBetweenEquallyGoodCatalogMatches()
     {
         var lookup = new ProductCatalog.Lookup(

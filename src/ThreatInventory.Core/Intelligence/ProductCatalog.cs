@@ -131,13 +131,11 @@ public sealed class ProductCatalog(FeedHttpClient http, IOptions<ThreatInventory
                 var publishers = package.Select(row => FuzzyProductMatcher.WinGetPublisher(row.Publisher))
                     .Where(publisher => publisher.Length > 0).Distinct().ToArray();
                 var packageKey = ProductIdentity.CanonicalName(package.Key);
-                var leaf = FuzzyProductMatcher.Name(package.Key[(package.Key.IndexOf('.') + 1)..]);
                 var keys = names.Append(packageKey).SelectMany(name => byName[name]).Distinct().ToArray();
-                if (keys.Length == 0 && !FuzzyProductMatcher.IsGeneric(leaf))
-                    keys = byName[leaf].ToArray();
                 var key = keys is [var targetKey] ? targetKey : packageKey;
                 if (targets.TryGetValue(key, out var target))
                 {
+                    var leaf = FuzzyProductMatcher.Name(package.Key[(package.Key.IndexOf('.') + 1)..]);
                     if ((target.Publishers.Length > 0 && publishers.Length > 0 &&
                          !target.Publishers.Any(publishers.Contains)) ||
                         (FuzzyProductMatcher.IsGeneric(key) && target.Publishers.Length == 0 && leaf != key))
