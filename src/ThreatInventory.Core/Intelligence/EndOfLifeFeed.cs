@@ -41,9 +41,11 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
             if (!products.TryGetValue(group.Key == "firefox-esr" ? "firefox" : group.Key, out var product))
                 continue;
             var cycles = product.RequiredArray("releases")
-                .Where(cycle => cycle.Text("name") is not null && IsChannel(cycle, group.Key)).ToArray();
+                .Where(cycle => cycle.Text("name") is not null &&
+                    (group.Key != "firefox-esr" || cycle.True("isLts"))).ToArray();
             var link = product.TryGetProperty("links", out var links) ? FeedData.PublicLink(links.Text("html")) : null;
-            var latestCycle = cycles.FirstOrDefault(cycle => !cycle.True("isEol") && LatestVersion(cycle) is not null);
+            var latestCycle = cycles.FirstOrDefault(cycle => !cycle.True("isEol") && LatestVersion(cycle) is not null
+                && (group.Key != "firefox" || !cycle.True("isLts")));
             if (LatestVersion(latestCycle) is { } version)
                 releases.Add(new(group.Key, version, snapshot.Freshness(LatestDate(latestCycle)), false, link));
 
@@ -58,7 +60,15 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                 if (cycle.ValueKind == JsonValueKind.Undefined)
                     continue;
                 var eol = cycle.Date("eolFrom")?.UtcDateTime.Date;
-                var ended = cycle.True("isEol") || eol <= today;
+                var ended = cycle.True("isEol");
+                if (group.Key == "firefox" && cycle.True("isLts"))
+                {
+                    var major = cycle.Text("name")!;
+                    eol = cycles.Where(candidate => ProductIdentity.CompareVersions(candidate.Text("name")!, major) > 0)
+                        .Select(candidate => candidate.Date("releaseDate")?.UtcDateTime.Date).Min();
+                    ended = false;
+                }
+                ended |= eol <= today;
                 if (!ended && !(eol <= warning))
                     continue;
                 findings.Add(new(FeedData.FindingKey(app.Id, FindingType.EndOfLife), app.Id, FindingType.EndOfLife,
@@ -73,13 +83,6 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
         }
         return new(findings, snapshot) { Releases = releases };
     }
-
-    private static bool IsChannel(JsonElement cycle, string key) => key switch
-    {
-        "firefox-esr" => cycle.True("isLts"),
-        "firefox" => !cycle.True("isLts"),
-        _ => true
-    };
 
     private static int CycleSpecificity(string version, string cycle)
     {

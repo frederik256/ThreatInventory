@@ -59,6 +59,26 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
     }
 
     [Fact]
+    public async Task FirefoxStableSupportEndsAtTheNextMajorEvenWhenItsEsrIsStillSupported()
+    {
+        const string path = "/eol-firefox-shared-major";
+        await _wireMock.StubAsync("GET", path, """
+            {"result":[{"name":"firefox","releases":[
+            {"name":"141","isLts":false,"isEol":false,"releaseDate":"2025-07-22","latest":{"name":"141.0"}},
+            {"name":"140","isLts":true,"isEol":false,"releaseDate":"2025-06-24","latest":{"name":"140.17.0"}}]}]}
+            """);
+        var options = Settings(path);
+        using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
+        var result = await new EndOfLifeFeed(http, options, TimeProvider.System).QueryAsync(
+            [new("stable", "Firefox", "140.0"), new("esr", "Firefox ESR", "140.0esr")], null);
+
+        var finding = Assert.Single(result.Findings);
+        Assert.Equal("stable", finding.AppId);
+        Assert.Equal("141.0", finding.RecommendedVersion);
+        Assert.False(finding.IsApproachingEndOfLife);
+    }
+
+    [Fact]
     public async Task EndOfLifePrefersTheSpecificRetiredJenkinsLtsCycleOverWeekly()
     {
         const string path = "/eol-jenkins";
