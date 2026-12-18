@@ -255,7 +255,7 @@ try {
         Set-Acl -LiteralPath $stagedConfig -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
         if (Test-Path -LiteralPath $configPath) {
             Set-Acl -LiteralPath $configPath -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
-            [IO.File]::Replace($stagedConfig, $configPath, $null)
+            [IO.File]::Replace($stagedConfig, $configPath, [NullString]::Value)
         } else {
             [IO.File]::Move($stagedConfig, $configPath)
         }
