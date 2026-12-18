@@ -319,8 +319,10 @@ public sealed class ProductCatalogTests
             Assert.Equal(FindingStatus.Active, Assert.Single(store.State.Findings, finding => finding.AppId == "chrome").Status);
     }
 
-    [Fact]
-    public async Task ResolvesOldUpdateFindingWhenLifecycleFeedRetiresTheLastSupportedRelease()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResolvesOldUpdateFindingWhenLifecycleFeedRetiresTheLastSupportedRelease(bool byDate)
     {
         var settings = Options.Create(new ThreatInventoryOptions());
         var time = new Clock();
@@ -328,7 +330,9 @@ public sealed class ProductCatalogTests
         using var http = new FeedHttpClient(new HttpClient(new Handler(_ => new(HttpStatusCode.OK)
         {
             Content = new StringContent(retired
-                ? """{"result":[{"name":"widgetforge","releases":[{"name":"1","isEol":true,"latest":{"name":"1.1"}},{"name":"2","isEol":true,"latest":{"name":"2.0"}}]}]}"""
+                ? byDate
+                    ? """{"result":[{"name":"widgetforge","releases":[{"name":"1","eolFrom":"1969-12-31","latest":{"name":"1.1"}},{"name":"2","eolFrom":"1970-01-01","latest":{"name":"2.0"}}]}]}"""
+                    : """{"result":[{"name":"widgetforge","releases":[{"name":"1","isEol":true,"latest":{"name":"1.1"}},{"name":"2","isEol":true,"latest":{"name":"2.0"}}]}]}"""
                 : """{"result":[{"name":"widgetforge","releases":[{"name":"1","latest":{"name":"1.1"}},{"name":"2","latest":{"name":"2.0"}}]}]}""")
         })), settings, time);
         var store = new Store { State = new() { Apps = [new("widget", "WidgetForge", "1.0")] } };

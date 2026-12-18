@@ -64,6 +64,7 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
         var releases = new List<ProductRelease>();
         var today = timeProvider.GetUtcNow().UtcDateTime.Date;
         var warning = today.AddDays(options.Value.Intelligence.EndOfLifeWarningDays);
+        bool CycleEnded(JsonElement cycle) => cycle.True("isEol") || cycle.Date("eolFrom")?.UtcDateTime.Date <= today;
         foreach (var group in apps.GroupBy(ProductIdentity.Key))
         {
             if (!products.TryGetValue(group.Key == "firefox-esr" ? "firefox" : group.Key, out var product))
@@ -72,10 +73,9 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                 .Where(cycle => cycle.Text("name") is not null &&
                     (group.Key != "firefox-esr" || cycle.True("isLts"))).ToArray();
             var link = product.TryGetProperty("links", out var links) ? FeedData.PublicLink(links.Text("html")) : null;
-            var latestCycle = cycles.FirstOrDefault(cycle => !cycle.True("isEol") && LatestVersion(cycle) is not null
+            var latestCycle = cycles.FirstOrDefault(cycle => !CycleEnded(cycle) && LatestVersion(cycle) is not null
                 && (group.Key is not ("firefox" or "jenkins") || !cycle.True("isLts")));
-            var allCyclesEnded = cycles.Length > 0 &&
-                cycles.All(cycle => cycle.True("isEol") || cycle.Date("eolFrom")?.UtcDateTime.Date <= today);
+            var allCyclesEnded = cycles.Length > 0 && cycles.All(CycleEnded);
             if (group.Key != "jenkins" && LatestVersion(latestCycle) is { } version)
                 releases.Add(new(group.Key, version, snapshot.Freshness(LatestDate(latestCycle)), false, link));
 
@@ -110,8 +110,7 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                         });
                     if (cycle.True("isLts"))
                         recommendedCycle = cycles.FirstOrDefault(candidate => candidate.True("isLts") &&
-                            !candidate.True("isEol") && !(candidate.Date("eolFrom")?.UtcDateTime.Date <= today) &&
-                            LatestVersion(candidate) is not null);
+                            !CycleEnded(candidate) && LatestVersion(candidate) is not null);
                 }
                 if (!ended && !(eol <= warning))
                     continue;
