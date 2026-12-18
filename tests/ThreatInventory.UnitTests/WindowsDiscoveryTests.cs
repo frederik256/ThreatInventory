@@ -1,0 +1,261 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Models;
+using ThreatInventory.Platform.Windows;
+using Xunit;
+
+namespace ThreatInventory.UnitTests;
+
+public sealed class WindowsDiscoveryTests
+{
+    [Fact]
+    public void PlatformRegistersDiscoveryOnlyOnWindows()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(typeof(ILogger<>), typeof(NullLogger<>));
+        services.AddOptions<ThreatInventoryOptions>();
+        services.AddThreatInventoryWindowsPlatform();
+        using var provider = services.BuildServiceProvider();
+        Assert.Equal(OperatingSystem.IsWindows() ? 3 : 0, provider.GetServices<IInstalledAppCollector>().Count());
+        Assert.Equal(OperatingSystem.IsWindows(), provider.GetService<IFileSystemScanner>() is not null);
+        Assert.Equal(OperatingSystem.IsWindows(), provider.GetService<IInstallWatcher>() is not null);
+    }
+
+    [Fact]
+    public async Task RegistryIgnoresSystemComponentsAndIncompleteEntries()
+    {
+        var registry = new RegistryStub(
+            [new("HKCU/32/editor", " Editor ", " 1.2 ", "Vendor", "Install", false),
+             new("system", "Windows service", "1", null, null, true),
+             new("blank", "  ", "2", null, null, false), new("missingVersion", "Viewer", null, null, null, false)]);
+        var collector = new WindowsRegistryAppCollector(registry);
+        var editor = Assert.Single(await collector.CollectAsync());
+        Assert.Equal("HKCU/32/editor", editor.Id);
+        Assert.Equal("Editor", editor.ProductName);
+        Assert.Equal("Vendor", editor.Vendor);
+        Assert.Equal(new VersionEvidence(DiscoverySource.Registry, "1.2") { Location = "Install" },
+            Assert.Single(editor.Evidence));
+        Assert.Empty((await new WindowsRegistryAppCollector(new RegistryStub([])).TryCollectSnapshotAsync(default))!);
+        Assert.Null(await new WindowsRegistryAppCollector(new RegistryStub(null)).TryCollectSnapshotAsync(default));
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("{corrupt}", false)]
+    [InlineData("[]", true)]
+    public async Task MsixDistinguishesEmptySnapshotFromFailures(string? output, bool succeeded)
+    {
+        var collector = new WindowsMsixAppCollector(new PackageCommands(output));
+        Assert.Empty(await collector.CollectAsync());
+        Assert.Equal(succeeded, await collector.TryCollectSnapshotAsync(default) is not null);
+    }
+
+    [Fact]
+    public async Task MsixKeepsOnlyApplicationPackages()
+    {
+        var collector = new WindowsMsixAppCollector(new PackageCommands("""
+            [{"Name":"Vendor.Reader","Version":"1.0.0.0","Publisher":"CN=Vendor","InstallLocation":"Apps"},
+             {"Name":"Vendor.Runtime","Version":"2","IsFramework":true},
+             {"Name":"Vendor.System","Version":"3","NonRemovable":true},
+             {"Name":"Vendor.Resources","Version":"4","IsResourcePackage":true}]
+            """));
+        var app = Assert.Single(await collector.CollectAsync());
+        Assert.Equal("Vendor.Reader", app.ProductName);
+        Assert.Equal("CN=Vendor", app.Vendor);
+        Assert.Equal("Apps", app.InstallDirectory);
+        Assert.Equal(DiscoverySource.Msix, Assert.Single(app.Evidence).Source);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("Source agreement is required", false)]
+    [InlineData("", true)]
+    public async Task WingetDistinguishesEmptySnapshotFromFailures(string? output, bool succeeded)
+    {
+        var collector = new WindowsWingetAppCollector(new PackageCommands(output));
+        Assert.Empty(await collector.CollectAsync());
+        Assert.Equal(succeeded, await collector.TryCollectSnapshotAsync(default) is not null);
+    }
+
+    [Fact]
+    public async Task WingetReadsInstalledVersionNotAvailableVersion()
+    {
+        var collector = new WindowsWingetAppCollector(new PackageCommands("""
+            / progress
+            Nom            ID                 Version     Disponible  Source
+            -----------------------------------------------------------------
+            Example Suite  Vendor.Suite       1.2.0       3.0.0       winget
+            Truncated…     Vendor.Truncated   2.0.0                   winget
+            """));
+        var app = Assert.Single(await collector.CollectAsync());
+        Assert.Equal("Vendor.Suite", app.Id);
+        Assert.Equal("Example Suite", app.ProductName);
+        Assert.Equal("1.2.0", app.InstalledVersion);
+        Assert.Equal(DiscoverySource.Winget, Assert.Single(app.Evidence).Source);
+    }
+
+    [Fact]
+    public void ReadsVersionFromAnActualPortableExecutable()
+    {
+        using var file = File.OpenRead(typeof(WindowsDiscoveryTests).Assembly.Location);
+        var version = new PeVersionInfoReader().Read(file, 64 * 1024);
+        Assert.NotNull(version);
+        Assert.Equal("ThreatInventory.UnitTests", version.ProductName);
+        Assert.False(string.IsNullOrWhiteSpace(version.ProductVersion));
+        Assert.False(string.IsNullOrWhiteSpace(version.FileVersion));
+    }
+
+    [Fact]
+    public void PeReaderHonorsReadBudgetAndHandlesTruncatedAndNonPeFiles()
+    {
+        var reader = new PeVersionInfoReader();
+        using var file = File.OpenRead(typeof(WindowsDiscoveryTests).Assembly.Location);
+        using var counted = new CountingStream(file);
+        Assert.Null(reader.Read(counted, 32));
+        Assert.InRange(counted.BytesRead, 1, 32);
+
+        file.Position = 0;
+        var truncated = new byte[128];
+        file.ReadExactly(truncated);
+        using var prefix = new MemoryStream(truncated);
+        using var empty = new MemoryStream();
+        using var nonPe = new MemoryStream("An ordinary text file"u8.ToArray());
+        Assert.Null(reader.Read(prefix, 65536));
+        Assert.Null(reader.Read(empty, 65536));
+        Assert.Null(reader.Read(nonPe, 65536));
+    }
+
+    [Fact]
+    public async Task ScannerSkipsExcludedSymlinkedAndUnreadablePaths()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "discovery");
+        var included = Path.Combine(root, "app.bin");
+        var blocked = Path.Combine(root, "blocked");
+        var ignored = Path.Combine(root, "excluded");
+        var glob = Path.Combine(root, "cache");
+        var symlink = Path.Combine(root, "link");
+        var files = new ScanFileSystemStub
+        {
+            Directories = [root, ignored, glob, symlink],
+            Unreadable = [blocked], Links = [symlink],
+            Children = new() { [root] = [included, blocked, ignored, glob, symlink] }
+        };
+        var options = new DiscoveryOptions
+        {
+            ScanRoots = [root], ExcludePaths = [ignored], ExcludeGlobs = ["**/cache"], MaxPeHeaderReadBytes = 123
+        };
+        var reader = new PeReaderStub();
+        var result = await Scanner(files, reader).ScanSnapshotAsync(options, null, default);
+        Assert.Equal(included, Assert.Single(result.Apps).Id);
+        Assert.Equal(blocked, Assert.Single(result.UnreadablePaths));
+        Assert.Equal(123, reader.ReadCap);
+        var empty = await Scanner(files, reader).ScanSnapshotAsync(options, [], default);
+        Assert.Empty(empty.Apps);
+        Assert.Empty(empty.UnreadablePaths);
+    }
+
+    [Fact]
+    public async Task ScannerReadsDifferentVolumesTogetherButKeepsSameVolumeWorkBounded()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "discovery");
+        var first = Path.Combine(root, "first");
+        var alias = Path.Combine(root, "alias");
+        var second = Path.Combine(root, "second");
+        using var overlap = new Barrier(2);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var volumes = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        var firstSeen = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>();
+        var files = new ScanFileSystemStub
+        {
+            VolumeFor = path => path == second ? "second" : "first",
+            OpenFile = path =>
+            {
+                var volume = path == second ? "second" : "first";
+                Assert.Equal(1, volumes.AddOrUpdate(volume, 1, (_, active) => active + 1));
+                if (firstSeen.TryAdd(volume, 0))
+                    Assert.True(overlap.SignalAndWait(TimeSpan.FromSeconds(5), timeout.Token));
+                return new TrackedStream(() => volumes.AddOrUpdate(volume, 0, (_, active) => active - 1));
+            }
+        };
+        var options = new DiscoveryOptions { ScanRoots = [first, alias, second], MaxConcurrencyPerDisk = 1 };
+        var result = await Scanner(files, new PeReaderStub()).ScanAsync(options, timeout.Token);
+        Assert.Equal(3, result.Count);
+        Assert.All(volumes, volume => Assert.Equal(0, volume.Value));
+    }
+
+    private static WindowsFileSystemScanner Scanner(IScanFileSystem files, IPeVersionInfoReader reader) =>
+        new(files, reader, NullLogger<WindowsFileSystemScanner>.Instance);
+
+    private sealed class RegistryStub(UninstallEntry[]? entries) : IUninstallRegistry
+    {
+        public IEnumerable<UninstallEntry> Read() => entries ?? throw new UnauthorizedAccessException();
+    }
+
+    private sealed class PackageCommands(string? output) : IWindowsPackageCommands
+    {
+        public Task<string?> GetMsixAsync(CancellationToken cancellationToken) => Task.FromResult(output);
+        public Task<string?> GetWingetAsync(CancellationToken cancellationToken) => Task.FromResult(output);
+    }
+
+    private sealed class PeReaderStub : IPeVersionInfoReader
+    {
+        public int ReadCap { get; private set; }
+        public PeVersionInfo Read(Stream file, int maxBytes)
+        {
+            ReadCap = maxBytes;
+            return new("Editor", "Vendor", "1.2", "1.2.3");
+        }
+    }
+
+    private sealed class ScanFileSystemStub : IScanFileSystem
+    {
+        public string[] Directories { get; init; } = [];
+        public string[] Unreadable { get; init; } = [];
+        public string[] Links { get; init; } = [];
+        public Dictionary<string, string[]> Children { get; init; } = new();
+        public Func<string, string> VolumeFor { get; init; } = _ => "volume";
+        public Func<string, Stream> OpenFile { get; init; } = _ => new MemoryStream();
+        public string Volume(string path) => VolumeFor(path);
+        public FileAttributes Attributes(string path) => Unreadable.Contains(path) ? throw new UnauthorizedAccessException() :
+            Links.Contains(path) ? FileAttributes.Directory | FileAttributes.ReparsePoint :
+            Directories.Contains(path) ? FileAttributes.Directory : FileAttributes.Normal;
+        public IEnumerable<string> Entries(string path) => Children.GetValueOrDefault(path) ??
+            throw new InvalidOperationException("An excluded directory was traversed.");
+        public string? ResolveDirectoryLink(string path) => throw new InvalidOperationException("Followed a reparse point.");
+        public Stream Open(string path) => OpenFile(path);
+    }
+
+    private sealed class TrackedStream(Action closed) : MemoryStream
+    {
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                closed();
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class CountingStream(Stream inner) : Stream
+    {
+        public int BytesRead { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => true;
+        public override bool CanWrite => false;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override int Read(Span<byte> buffer)
+        {
+            var count = inner.Read(buffer);
+            BytesRead += count;
+            return count;
+        }
+        public override void Flush() => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}

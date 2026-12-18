@@ -52,6 +52,8 @@ public static class ServiceCollectionExtensions
                 provider.GetRequiredService<ISecretsProtector>(),
                 provider.GetRequiredService<IFilePermissionEnforcer>());
         });
+        services.TryAddSingleton<TimeProvider>(TimeProvider.System);
+        services.TryAddSingleton<DiscoveryCoordinator>();
 
         return services;
     }

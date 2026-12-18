@@ -7,5 +7,6 @@
     <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="10.0.16" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <ProjectReference Include="../ThreatInventory.Core/ThreatInventory.Core.csproj" />
+    <ProjectReference Include="../ThreatInventory.Platform.Windows/ThreatInventory.Platform.Windows.csproj" />
   </ItemGroup>
 </Project>

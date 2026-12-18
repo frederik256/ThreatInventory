@@ -1,12 +1,14 @@
 # ThreatInventory
 
-ThreatInventory is a C# worker service targeting .NET 10 LTS. The repository starts
-with a service and CI scaffold; it does not yet perform inventory scans.
+ThreatInventory is a C# worker service targeting .NET 10 LTS. It discovers installed
+software and portable binaries on Windows and stores inventory locally.
 
 ## Layout
 
 - `src/ThreatInventory.Core`: inventory and findings models, service contracts,
   configuration, and local state and secrets storage.
+- `src/ThreatInventory.Platform.Windows`: registry, MSIX/Store, and winget discovery,
+  bounded PE version scanning, and Windows installation notifications.
 - `src/ThreatInventory.Worker`: executable host and service lifetime configuration.
   The same host supports the Windows Service Control Manager and Linux systemd
   when launched by them, or runs in the console for development.
@@ -24,8 +26,21 @@ with a service and CI scaffold; it does not yet perform inventory scans.
 The `ThreatInventory` configuration section supports `Discovery:ScanRoots`
 (recursive directories; defaults to the system drive on Windows or `/` on Linux),
 `Schedule:IntelInterval` (defaults to two hours), and settings for SMTP, loopback
-MCP, and local control. This scaffold validates configuration but does not yet
-scan, notify, or expose an endpoint.
+MCP, and local control. Windows discovery runs at startup and on
+`Schedule:FullDiscoveryInterval` (default: one day). Registry, Windows Event Log,
+and filesystem changes trigger debounced, incremental discovery between full scans.
+Linux discovery, vulnerability checks, notifications, and endpoints are not yet implemented.
+
+On Windows, set `Discovery:ScanRoots` to a list of fully qualified directories,
+including roots on different drives if needed. The system Windows directory is
+excluded, and you can add `Discovery:ExcludePaths` and `Discovery:ExcludeGlobs`.
+Scans run concurrently across volumes, bounded by `Discovery:MaxConcurrencyPerDisk`
+and `Discovery:MaxPeHeaderReadBytes`; reparse points are skipped by default.
+Discovery uses the service identity's read permissions and does not elevate itself.
+`HKCU` is the service identity's hive; all-user MSIX metadata is used when accessible,
+and winget is optional. PE metadata and embedded signer names are inventory hints,
+not signature validation. Unavailable sources retain their previous evidence until
+a successful scan can confirm a removal.
 
 State and secrets default to `state.json` and `secrets.dat` under the service
 account's local application data directory, in the `ThreatInventory` subdirectory.
