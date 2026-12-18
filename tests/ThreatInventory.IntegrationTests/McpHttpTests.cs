@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
@@ -89,6 +90,20 @@ public sealed class McpHttpTests
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, chunked.StatusCode);
         using var header = await SendAsync(client, Token, request => request.Headers.Add("X-Large", new string('x', 9000)));
         Assert.Equal(HttpStatusCode.RequestHeaderFieldsTooLarge, header.StatusCode);
+    }
+
+    [Fact]
+    public async Task IncompleteUnauthenticatedHeadersTimeOut()
+    {
+        using var host = await StartAsync();
+        using var client = CreateClient(host);
+        using var connection = new TcpClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(9));
+        await connection.ConnectAsync(client.BaseAddress!.Host, client.BaseAddress.Port, timeout.Token);
+        await using var stream = connection.GetStream();
+        await stream.WriteAsync("POST /mcp HTTP/1.1\r\nHost: localhost\r\n"u8.ToArray(), timeout.Token);
+        using var reader = new StreamReader(stream);
+        Assert.StartsWith("HTTP/1.1 408", await reader.ReadLineAsync(timeout.Token), StringComparison.Ordinal);
     }
 
     [Fact]

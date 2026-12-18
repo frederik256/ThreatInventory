@@ -145,7 +145,9 @@ stateless Streamable HTTP only (no stdio or legacy SSE endpoint). Configure
 `ThreatInventory:Mcp` to use a different loopback address or port. The defaults
 are `ListenAddress=127.0.0.1`, `Port=8765`, `MaxConcurrentConnections=16`,
 `MaxRequestBodyBytes=65536`, and `RequestsPerMinutePerToken=30`. Request
-headers are capped at 8 KiB and 32 headers; clients sending a browser
+headers are capped at 8 KiB and 32 headers. Idle keep-alive connections and
+incomplete headers time out after five seconds; request bodies must sustain
+1 KiB/s after a three-second grace period. Clients sending a browser
 `Origin` header are rejected. Standard ASP.NET Core URL settings do not
 change the listener.
 

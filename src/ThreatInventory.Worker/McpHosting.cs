@@ -34,8 +34,9 @@ public static class McpHosting
                         server.Limits.MaxRequestHeadersTotalSize = 8 * 1024;
                         server.Limits.MaxRequestHeaderCount = 32;
                         server.Limits.MaxRequestLineSize = 2 * 1024;
-                        server.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(10);
-                        server.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(15);
+                        server.Limits.RequestHeadersTimeout = TimeSpan.FromSeconds(5);
+                        server.Limits.KeepAliveTimeout = TimeSpan.FromSeconds(5);
+                        server.Limits.MinRequestBodyDataRate = new MinDataRate(1024, TimeSpan.FromSeconds(3));
                         if (mcp.ListenAddress.Equals("localhost", StringComparison.OrdinalIgnoreCase))
                             server.ListenLocalhost(mcp.Port, Http1);
                         else if (IPAddress.TryParse(mcp.ListenAddress, out var address) && IPAddress.IsLoopback(address))
