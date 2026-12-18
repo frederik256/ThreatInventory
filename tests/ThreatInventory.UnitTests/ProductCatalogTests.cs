@@ -193,6 +193,52 @@ public sealed class ProductCatalogTests
         Assert.Equal("visual-studio", lookup.Resolve(code with { ProductName = "Visual Studio Microsoft" }));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResolvesWrongProductRecommendationAfterWinGetCorrectsMatchUnlessLegacy(bool legacy)
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        using var http = new FeedHttpClient(new HttpClient(new Handler(_ => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""
+                {"result":[{"name":"visual-studio","label":"Microsoft Visual Studio","publisher":"Microsoft",
+                "releases":[{"name":"2","latest":{"name":"2.0"}}]}]}
+                """)
+        })), settings, time);
+        var snapshot = new FeedCacheEntry(ProductCatalog.FeedName, time.GetUtcNow())
+        {
+            SourceUrl = settings.Value.Intelligence.WingetCatalogUrl, Payload = "[]"u8.ToArray()
+        };
+        var store = new Store
+        {
+            State = new()
+            {
+                Apps = [new("code", "Microsoft Visual Studio Code", "1.0") { Vendor = "Microsoft" }],
+                FeedCache = [snapshot]
+            }
+        };
+        var catalog = new ProductCatalog(http, settings, time, NullLogger<ProductCatalog>.Instance);
+        var engine = new IntelligenceEngine(store, [new EndOfLifeFeed(http, settings, time)], time,
+            NullLogger<IntelligenceEngine>.Instance, catalog);
+        await engine.RunAsync();
+        var finding = Assert.Single(store.State.Findings);
+        Assert.Equal("visual-studio", finding.MatchedProductKey);
+        store.State = store.State with
+        {
+            Findings = [legacy ? finding with { MatchedProductKey = null } : finding],
+            FeedCache = [snapshot with
+            {
+                Payload = """[{"Id":"Microsoft.VisualStudioCode","Name":"Microsoft Visual Studio Code","Publisher":"microsoft"}]"""u8.ToArray()
+            }]
+        };
+
+        await engine.RunAsync();
+
+        Assert.Equal(legacy ? FindingStatus.Active : FindingStatus.Resolved, Assert.Single(store.State.Findings).Status);
+    }
+
     [Fact]
     public async Task KeepsOutdatedSnoozeWhenVendorListNoLongerContainsAnAliasedProduct()
     {
