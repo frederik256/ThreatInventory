@@ -52,6 +52,10 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
                 (endpoint.Scheme != Uri.UriSchemeHttps && !(endpoint.IsLoopback && endpoint.Scheme == Uri.UriSchemeHttp)) ||
                 !string.IsNullOrEmpty(endpoint.UserInfo) || !string.IsNullOrEmpty(endpoint.Fragment)))
             errors.Add("Intelligence endpoints must use HTTPS or loopback HTTP.");
+        if (!Uri.TryCreate(intelligence.WingetCatalogUrl, UriKind.Absolute, out var wingetEndpoint) ||
+            wingetEndpoint.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(wingetEndpoint.UserInfo) ||
+            !string.IsNullOrEmpty(wingetEndpoint.Fragment))
+            errors.Add("Intelligence.WingetCatalogUrl must use HTTPS without credentials or a fragment.");
         if (Uri.TryCreate(intelligence.OsvBaseUrl, UriKind.Absolute, out var osvEndpoint) &&
             !string.IsNullOrEmpty(osvEndpoint.Query))
             errors.Add("Intelligence.OsvBaseUrl must not contain a query string.");

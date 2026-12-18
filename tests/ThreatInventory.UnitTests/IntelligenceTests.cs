@@ -90,6 +90,35 @@ public sealed class IntelligenceTests
     }
 
     [Fact]
+    public async Task OutdatedAndVulnerableEvidenceVersionsReportAgainstTheClusteredApp()
+    {
+        var store = new MemoryStore { State = new() { Apps = [new("suite", "Example Suite", "3.0")
+        {
+            Evidence = [new(DiscoverySource.Registry, "v3.0"), new(DiscoverySource.FileSystem, "1.0"),
+                new(DiscoverySource.FileSystem, "v1.0"), new(DiscoverySource.FileSystem, "2.0")]
+        }] } };
+        var feed = new VendorFeed("updates", (apps, _) =>
+        {
+            Assert.Equal(["3.0", "1.0", "2.0"], apps.Select(app => app.InstalledVersion));
+            Assert.Equal(3, apps.Select(app => app.Id).Distinct().Count());
+            var old = Assert.Single(apps, app => app.InstalledVersion == "1.0");
+            return Task.FromResult(new IntelligenceFeedResult(
+                [new("vulnerability", old.Id, FindingType.Vulnerability, FindingSeverity.High)], null)
+            {
+                Releases = [new("example-suite", "3.0", new("updates", DateTimeOffset.UnixEpoch), true, null)]
+            });
+        });
+
+        await Engine(store, feed).RunAsync();
+
+        Assert.Equal(2, store.State.Findings.Count);
+        Assert.All(store.State.Findings, finding => Assert.Equal("suite", finding.AppId));
+        Assert.Equal("3.0", Assert.Single(store.State.Findings, finding => finding.Type == FindingType.Outdated)
+            .RecommendedVersion);
+        Assert.Single(store.State.Findings, finding => finding.Type == FindingType.Vulnerability);
+    }
+
+    [Fact]
     public async Task OutdatedUsesTheBaselineForEachInstalledReleaseTrack()
     {
         var store = new MemoryStore { State = new()

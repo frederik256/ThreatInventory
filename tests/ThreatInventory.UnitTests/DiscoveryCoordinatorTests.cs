@@ -100,6 +100,65 @@ public sealed class DiscoveryCoordinatorTests
     }
 
     [Fact]
+    public async Task InstallRootsUseDeepestRegistrationAndKeepBothBinaryVersions()
+    {
+        var container = OperatingSystem.IsWindows()
+            ? Path.Combine(Path.GetPathRoot(Path.GetTempPath())!, "Program Files") : "/opt";
+        var root = Path.Combine(container, "Suite");
+        var nested = Path.Combine(root, "Child");
+        var child = Path.Combine(nested, "bin", "service.exe");
+        var sibling = Path.Combine(root + "Plus", "service.exe");
+        var registry = new Collector { Snapshot = [
+            Registered("Container", container), Registered("Suite", root), Registered("Child", nested)] };
+        var scanner = new Scanner { Snapshot = new([
+            App(DiscoverySource.FileSystem, "Worker Service", "1.1", child) with
+            {
+                Signer = "Acme Inc.",
+                Evidence = [
+                    new(DiscoverySource.FileSystem, "1.1") { Location = child },
+                    new(DiscoverySource.FileSystem, "1.2") { Location = child, IsFileVersion = true }]
+            },
+            App(DiscoverySource.FileSystem, "Unrelated", "2.0", sibling)], []) };
+        var store = new StateStore();
+
+        Assert.True(await Coordinator(registry, scanner, store, new Clock()).TryTriggerDiscoveryAsync());
+
+        var app = Assert.Single(store.State.Apps, app => app.ProductName == "Child");
+        Assert.Equal("3.0", app.InstalledVersion);
+        Assert.Equal("Acme Inc.", app.Signer);
+        Assert.Equal(["1.1", "1.2"], app.Evidence.Where(evidence => evidence.Location == child)
+            .Select(evidence => evidence.Version));
+        Assert.Single(Assert.Single(store.State.Apps, app => app.ProductName == "Suite").Evidence);
+        Assert.Single(Assert.Single(store.State.Apps, app => app.ProductName == "Container").Evidence);
+        Assert.Single(Assert.Single(store.State.Apps, app => app.ProductName == "Unrelated").Evidence);
+
+        static InstalledApp Registered(string name, string root) =>
+            App(DiscoverySource.Registry, name, "3.0", root) with { Id = name, InstallDirectory = root };
+    }
+
+    [Theory]
+    [InlineData("Acme", 1)]
+    [InlineData(null, 1)]
+    [InlineData("Other", 2)]
+    public async Task StandaloneBinariesShareAnAppOnlyWhenPublishersDoNotConflict(string? publisher, int count)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "Suite");
+        var scanner = new Scanner { Snapshot = new([
+            App(DiscoverySource.FileSystem, "Suite", "2.0", Path.Combine(root, "suite.exe")) with
+                { Vendor = "Acme", InstallDirectory = root },
+            App(DiscoverySource.FileSystem, "Helper", "1.0", Path.Combine(root, "helper.exe")) with
+                { Vendor = publisher, InstallDirectory = root }], []) };
+        var store = new StateStore();
+
+        Assert.True(await Coordinator(new Collector(), scanner, store, new Clock()).TryTriggerDiscoveryAsync());
+
+        Assert.Equal(count, store.State.Apps.Count);
+        Assert.Equal(2, store.State.Apps.Sum(app => app.Evidence.Count));
+        if (count == 1)
+            Assert.Equal("Suite", Assert.Single(store.State.Apps).ProductName);
+    }
+
+    [Fact]
     public async Task RestartDiffsPersistedManifestForAdditionsChangesAndRemovals()
     {
         var directory = Directory.CreateTempSubdirectory("threatinventory-");

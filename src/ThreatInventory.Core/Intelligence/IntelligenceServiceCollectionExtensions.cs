@@ -24,6 +24,7 @@ internal static class IntelligenceServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IIntelligenceFeed, EndOfLifeFeed>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IIntelligenceFeed, OsvFeed>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IIntelligenceFeed, KevFeed>());
+        services.TryAddSingleton<ProductCatalog>();
         services.TryAddSingleton<IntelligenceEngine>();
         services.TryAddSingleton<IntelligenceScheduler>();
         services.TryAddSingleton<IIntelligenceScanTrigger>(provider => provider.GetRequiredService<IntelligenceScheduler>());

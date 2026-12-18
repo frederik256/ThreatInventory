@@ -20,9 +20,11 @@ public static partial class ProductIdentity
         };
     }
 
-    internal static string Key(InstalledApp app)
+    internal static string Key(InstalledApp app) => app.IntelligenceProductKey ?? RawKey(app);
+
+    internal static string RawKey(InstalledApp app)
     {
-        var product = CanonicalName(RegistrySuffix().Replace(app.ProductName, ""));
+        var product = FuzzyProductMatcher.Name(app.ProductName);
         return product == "firefox" && app.InstalledVersion.EndsWith("esr", StringComparison.OrdinalIgnoreCase)
             ? "firefox-esr" : product;
     }
@@ -33,6 +35,10 @@ public static partial class ProductIdentity
         return version.Length > 1 && (version[0] == 'v' || version[0] == 'V') && char.IsAsciiDigit(version[1])
             ? version[1..] : version;
     }
+
+    internal static IEnumerable<string> Versions(InstalledApp app) => app.Evidence.Select(evidence => evidence.Version)
+        .Prepend(app.InstalledVersion).Where(version => !string.IsNullOrWhiteSpace(version))
+        .DistinctBy(VersionKey, StringComparer.Ordinal);
 
     internal static int? CompareVersions(string first, string second)
     {
@@ -67,6 +73,4 @@ public static partial class ProductIdentity
     [GeneratedRegex("[^a-z0-9]+", RegexOptions.CultureInvariant)]
     private static partial Regex Separators();
 
-    [GeneratedRegex(@"\s*(?:\d+(?:\.\d+)+\s*)?\((?:x64|x86|arm64)(?: [a-z]{2}(?:-[a-z]{2})?)?\)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex RegistrySuffix();
 }

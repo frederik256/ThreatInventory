@@ -23,7 +23,9 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
     {
         var settings = options.Value.Intelligence;
         var mappings = settings.OsvPackages.ToLookup(item => ProductIdentity.CanonicalName(item.Key), item => item.Value);
-        var groups = apps.SelectMany(app => mappings[ProductIdentity.Key(app)].Select(mapping => new
+        var groups = apps.SelectMany(app =>
+            mappings[ProductIdentity.Key(app)].Concat(mappings[ProductIdentity.RawKey(app)]).Distinct()
+            .Select(mapping => new
             {
                 App = app,
                 Query = new PackageQuery(mapping.Ecosystem, mapping.Name, ProductIdentity.VersionKey(app.InstalledVersion))

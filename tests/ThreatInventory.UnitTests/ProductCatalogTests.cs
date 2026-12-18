@@ -1,0 +1,193 @@
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Intelligence;
+using ThreatInventory.Core.Models;
+using Xunit;
+
+namespace ThreatInventory.UnitTests;
+
+public sealed class ProductCatalogTests
+{
+    [Theory]
+    [InlineData("Contoso Archive Sync Utility (arm64 en-US)", null, null, "archive-sync")]
+    [InlineData("Utility Archive Contoso Sync x64", null, null, "archive-sync")]
+    [InlineData("Contoso Photo Editing Utility", "Contoso", null, "contoso-photo-editing-utility")]
+    [InlineData("Contoso Archive Sync Utility", "Other Inc.", null, null)]
+    [InlineData("Studio", "Contoso LLC", null, "contoso-studio")]
+    [InlineData("Studio", null, "Contoso Corporation", "contoso-studio")]
+    [InlineData("Studio", null, null, null)]
+    [InlineData("Studio", "Other Inc.", "Contoso", null)]
+    public void ResolvesCatalogNamesWithTokenSimilarityAndPublisherGates(string name, string? vendor, string? signer,
+        string? expected)
+    {
+        var lookup = new ProductCatalog.Lookup(
+            [new("archive-sync", ["Contoso Archive Sync Utility"], "Contoso"),
+             new("contoso-studio", ["Studio"], "Contoso")], []);
+        Assert.Equal(expected, lookup.Resolve(new("binary", name, "1.0") { Vendor = vendor, Signer = signer }));
+    }
+
+    [Fact]
+    public void DoesNotChooseBetweenEquallyGoodCatalogMatches()
+    {
+        var lookup = new ProductCatalog.Lookup(
+            [new("acme-utility", ["Archive Sync Utility"], "Acme"),
+             new("contoso-utility", ["Archive Sync Utility"], "Contoso")], []);
+
+        Assert.Null(lookup.Resolve(new("binary", "Archive Sync Utility", "1.0")));
+        Assert.Equal("acme-utility", lookup.Resolve(new("binary", "Archive Sync Utility", "1.0") { Vendor = "Acme" }));
+        Assert.Null(lookup.Resolve(new("binary", " - ", "1.0")));
+    }
+
+    [Fact]
+    public async Task WingetAliasesBridgeToCachedLifecycleProductsAndOfflineFallback()
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        var time = new Clock();
+        var requests = 0;
+        var validators = new List<string>();
+        var fail = false;
+        var package = WingetIndex();
+        using var http = new FeedHttpClient(new HttpClient(new Handler(request =>
+        {
+            requests++;
+            if (fail)
+                return new(HttpStatusCode.ServiceUnavailable);
+            if (request.Headers.IfNoneMatch.SingleOrDefault() is { } validator)
+            {
+                validators.Add(validator.Tag);
+                return new(HttpStatusCode.NotModified);
+            }
+            var response = request.RequestUri!.Host == "cdn.winget.microsoft.com"
+                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(package) }
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        {"result":[{"name":"widgetforge","label":"Widget Forge","aliases":["Forge Utility"],
+                        "releases":[{"name":"2","latest":{"name":"2.0"}},
+                                    {"name":"1","isEol":true,"latest":{"name":"1.4"}}]}]}
+                        """)
+                };
+            response.Headers.ETag = new EntityTagHeaderValue("\"catalog\"");
+            return response;
+        })), settings, time);
+        var catalog = new ProductCatalog(http, settings, time, NullLogger<ProductCatalog>.Instance);
+        var eol = new EndOfLifeFeed(http, settings, time);
+        var app = new InstalledApp("binary", "Studio Tools (x64)", "1.0") { Signer = "Contoso Inc." };
+        var store = new Store { State = new() { Apps = [app] } };
+        await new IntelligenceEngine(store, [eol], time, NullLogger<IntelligenceEngine>.Instance, catalog).RunAsync();
+
+        var snapshot = Assert.Single(store.State.FeedCache, cache => cache.FeedName == EndOfLifeFeed.FeedName);
+        var cache = Assert.Single(store.State.FeedCache, cache => cache.FeedName == ProductCatalog.FeedName);
+        var (entries, same) = await catalog.RefreshAsync(cache, CancellationToken.None);
+        var lookup = catalog.Build(EndOfLifeFeed.CatalogProducts(snapshot), entries);
+        Assert.Equal("widgetforge", lookup.Resolve(app));
+        Assert.Equal("widgetforge", lookup.Resolve(app with { ProductName = "Forge Utility" }));
+        Assert.Null(lookup.Resolve(app with { Signer = null }));
+        Assert.Null(lookup.Resolve(app with { Vendor = "Other" }));
+        var finding = Assert.Single(store.State.Findings, finding => finding.Type == FindingType.EndOfLife);
+        Assert.Equal(app.Id, finding.AppId);
+        Assert.Equal(FindingType.EndOfLife, finding.Type);
+        Assert.Equal("2.0", finding.RecommendedVersion);
+        Assert.Equal("2.0", Assert.Single(store.State.Findings, finding => finding.Type == FindingType.Outdated)
+            .RecommendedVersion);
+        Assert.Same(cache, same);
+        Assert.Equal(2, requests);
+
+        time.Advance(TimeSpan.FromDays(1));
+        Assert.Same(snapshot, await eol.RefreshAsync(snapshot, CancellationToken.None));
+        var (conditional, updated) = await catalog.RefreshAsync(cache, CancellationToken.None);
+        Assert.Equal(entries, conditional);
+        Assert.Equal(time.GetUtcNow(), updated!.RetrievedAtUtc);
+        Assert.Equal(["\"catalog\"", "\"catalog\""], validators);
+
+        fail = true;
+        time.Advance(TimeSpan.FromDays(1));
+        var (offline, stale) = await catalog.RefreshAsync(updated, CancellationToken.None);
+        Assert.Same(updated, stale);
+        Assert.Equal("widgetforge", catalog.Build(eol.CachedProducts(snapshot), offline).Resolve(app));
+        var (missing, noCache) = await catalog.RefreshAsync(null, CancellationToken.None);
+        Assert.Empty(missing);
+        Assert.Null(noCache);
+    }
+
+    [Fact]
+    public async Task MalformedWingetArchiveDoesNotPreventLifecycleNameMatching()
+    {
+        var settings = Options.Create(new ThreatInventoryOptions());
+        using var http = new FeedHttpClient(new HttpClient(new Handler(_ =>
+            new(HttpStatusCode.OK) { Content = new StringContent("not an MSIX archive") })), settings, TimeProvider.System);
+        var catalog = new ProductCatalog(http, settings, TimeProvider.System, NullLogger<ProductCatalog>.Instance);
+
+        var (packages, cache) = await catalog.RefreshAsync(null, CancellationToken.None);
+
+        Assert.Empty(packages);
+        Assert.Null(cache);
+        var lookup = catalog.Build([new("example-product", ["Example App"])], packages);
+        Assert.Equal("example-product", lookup.Resolve(new("binary", "Example App (x64)", "1.0")));
+    }
+
+    private static byte[] WingetIndex()
+    {
+        var directory = Directory.CreateTempSubdirectory("threatinventory-catalog-test-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "index.db");
+            using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = path, Pooling = false }.ToString()))
+            {
+                db.Open();
+                using var sql = db.CreateCommand();
+                sql.CommandText = """
+                    CREATE TABLE ids (id TEXT);
+                    CREATE TABLE names (name TEXT);
+                    CREATE TABLE manifest (id INTEGER, name INTEGER);
+                    CREATE TABLE norm_publishers (norm_publisher TEXT);
+                    CREATE TABLE norm_publishers_map (manifest INTEGER, norm_publisher INTEGER);
+                    INSERT INTO ids VALUES ('Contoso.WidgetForge');
+                    INSERT INTO names VALUES ('Widget Forge'), ('Studio Tools');
+                    INSERT INTO manifest VALUES (1, 1), (1, 2);
+                    INSERT INTO norm_publishers VALUES ('contoso');
+                    INSERT INTO norm_publishers_map VALUES (1, 1), (2, 1);
+                    """;
+                sql.ExecuteNonQuery();
+            }
+            using var output = new MemoryStream();
+            using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+                archive.CreateEntryFromFile(path, "Public/index.db");
+            return output.ToArray();
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        private DateTimeOffset _now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan duration) => _now += duration;
+    }
+
+    private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> response) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+            Task.FromResult(response(request));
+    }
+
+    private sealed class Store : IStateStore
+    {
+        public ThreatInventoryState State { get; set; } = new();
+        public Task<ThreatInventoryState> LoadAsync(CancellationToken cancellationToken = default) => Task.FromResult(State);
+        public Task UpdateAsync(Func<ThreatInventoryState, ThreatInventoryState> update,
+            CancellationToken cancellationToken = default) => SaveAsync(update(State), cancellationToken);
+        public Task SaveAsync(ThreatInventoryState state, CancellationToken cancellationToken = default)
+        {
+            State = state;
+            return Task.CompletedTask;
+        }
+    }
+}
