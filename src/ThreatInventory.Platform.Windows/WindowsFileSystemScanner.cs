@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Microsoft.Extensions.Logging;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
@@ -13,6 +14,7 @@ internal interface IScanFileSystem
     FileAttributes Attributes(string path);
     IEnumerable<string> Entries(string path);
     string? ResolveDirectoryLink(string path);
+    DateTime GetLastWriteTimeUtc(string path);
     Stream Open(string path);
 }
 
@@ -38,6 +40,7 @@ internal sealed class ScanFileSystem : IScanFileSystem
     public FileAttributes Attributes(string path) => File.GetAttributes(path);
     public IEnumerable<string> Entries(string path) => Directory.EnumerateFileSystemEntries(path);
     public string? ResolveDirectoryLink(string path) => Directory.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName;
+    public DateTime GetLastWriteTimeUtc(string path) => File.GetLastWriteTimeUtc(path);
     public Stream Open(string path) => new FileStream(path, FileMode.Open, FileAccess.Read,
         FileShare.ReadWrite | FileShare.Delete, bufferSize: 0, FileOptions.RandomAccess);
 
@@ -54,19 +57,20 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
     ILogger<WindowsFileSystemScanner> logger) : IReportingFileSystemScanner
 {
     private const int MaxDirectoryDepth = 256;
+    private const int MaxHashBytes = 64 * 1024;
 
     public async Task<IReadOnlyList<InstalledApp>> ScanAsync(DiscoveryOptions options,
         CancellationToken cancellationToken = default) =>
-        (await ScanSnapshotAsync(options, null, cancellationToken)).Apps;
+        (await ScanSnapshotAsync(options, cancellationToken)).Apps;
 
-    public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
-        CancellationToken cancellationToken) => ScanSnapshotAsync(options, paths, null, cancellationToken);
+    public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
+        CancellationToken cancellationToken) => ScanSnapshotAsync(options, null, cancellationToken);
 
-    public async Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+    public async Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
         Action? fileProcessed, CancellationToken cancellationToken)
     {
         var policy = new ScanPaths(options);
-        var targets = (paths ?? options.ScanRoots).Select(Path.GetFullPath).Select(Path.TrimEndingDirectorySeparator)
+        var targets = options.ScanRoots.Select(Path.GetFullPath).Select(Path.TrimEndingDirectorySeparator)
             .Where(policy.IsInScope).Distinct(ScanPaths.Comparer).OrderBy(path => path.Length).ToArray();
         var roots = new List<string>();
         foreach (var target in targets)
@@ -74,6 +78,7 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                 roots.Add(target);
 
         var apps = new ConcurrentBag<InstalledApp>();
+        var fingerprints = new ConcurrentDictionary<string, BinaryFingerprint>(ScanPaths.Comparer);
         var unreadable = new ConcurrentBag<string>();
         void Inaccessible(string path, Exception? exception = null)
         {
@@ -104,6 +109,17 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                     var evidence = new[] { info.ProductVersion, info.FileVersion }.OfType<string>()
                         .Distinct(StringComparer.Ordinal).Select(item => new VersionEvidence(DiscoverySource.FileSystem, item)
                         { Location = path, IsFileVersion = item != info.ProductVersion }).ToArray();
+                    var size = file.Length;
+                    var modified = fileSystem.GetLastWriteTimeUtc(path);
+                    string? hash = null;
+                    if (size <= Math.Min(MaxHashBytes, options.MaxPeHeaderReadBytes))
+                    {
+                        file.Position = 0;
+                        var bytes = new byte[(int)size];
+                        file.ReadExactly(bytes);
+                        hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                    }
+                    fingerprints[path] = new BinaryFingerprint(size, modified, hash);
                     apps.Add(new InstalledApp(path, name, version)
                     {
                         Vendor = info.Vendor, InstallDirectory = Path.GetDirectoryName(path), Evidence = evidence
@@ -118,7 +134,7 @@ internal sealed class WindowsFileSystemScanner(IScanFileSystem fileSystem, IPeVe
                 }
             });
         }, cancellationToken)));
-        return new FileSystemSnapshot(apps.ToArray(), unreadable.ToArray());
+        return new FileSystemSnapshot(apps.ToArray(), unreadable.ToArray()) { Fingerprints = fingerprints };
     }
 
     private IEnumerable<string> EnumerateFiles(string root, ScanPaths policy, DiscoveryOptions options,

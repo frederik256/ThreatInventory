@@ -19,32 +19,19 @@ public interface IFileSystemScanner
     Task<IReadOnlyList<InstalledApp>> ScanAsync(DiscoveryOptions options, CancellationToken cancellationToken = default);
 }
 
-public interface IScopedFileSystemScanner : IFileSystemScanner
+public interface ISnapshotFileSystemScanner : IFileSystemScanner
 {
-    Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
-        CancellationToken cancellationToken);
+    Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, CancellationToken cancellationToken);
 }
 
-public interface IReportingFileSystemScanner : IScopedFileSystemScanner
+public interface IReportingFileSystemScanner : ISnapshotFileSystemScanner
 {
-    Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+    Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
         Action? fileProcessed, CancellationToken cancellationToken);
 }
 
-public sealed record FileSystemSnapshot(IReadOnlyList<InstalledApp> Apps, IReadOnlyList<string> UnreadablePaths);
-
-public interface IInstallWatcher
+public sealed record FileSystemSnapshot(IReadOnlyList<InstalledApp> Apps, IReadOnlyList<string> UnreadablePaths)
 {
-    IAsyncEnumerable<InstallChange> WatchAsync(CancellationToken cancellationToken = default);
-}
-
-public interface IInstallChangeBatchWatcher : IInstallWatcher
-{
-    IAsyncEnumerable<IReadOnlyList<InstallChange>> WatchBatchesAsync(CancellationToken cancellationToken = default);
-}
-
-public sealed record InstallChange(string AppId, bool IsRemoval)
-{
-    public DiscoverySource? Source { get; init; }
-    public string? Path { get; init; }
+    public IReadOnlyDictionary<string, BinaryFingerprint> Fingerprints { get; init; } =
+        new Dictionary<string, BinaryFingerprint>();
 }

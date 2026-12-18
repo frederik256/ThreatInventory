@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Control;
 
 namespace ThreatInventory.Core;
@@ -11,7 +10,7 @@ public interface IDiscoveryScanTrigger
 }
 
 public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCoordinator? discovery = null,
-    IInstallWatcher? watcher = null, TimeProvider? clock = null) : BackgroundService, IDiscoveryScanTrigger
+    TimeProvider? clock = null) : BackgroundService, IDiscoveryScanTrigger
 {
     private static readonly TimeSpan MaxScheduleDelay = TimeSpan.FromDays(30);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
@@ -40,7 +39,7 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
             return;
         }
 
-        await Task.WhenAll(WatchInstallsAsync(discovery, stoppingToken), ScheduleDiscoveryAsync(discovery, stoppingToken),
+        await Task.WhenAll(ScheduleDiscoveryAsync(discovery, stoppingToken),
             RunManualScansAsync(discovery, stoppingToken));
     }
 
@@ -72,20 +71,6 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
             interval -= MaxScheduleDelay;
         }
         await Task.Delay(interval, _clock, token);
-    }
-
-    private async Task WatchInstallsAsync(DiscoveryCoordinator coordinator, CancellationToken token)
-    {
-        if (watcher is IInstallChangeBatchWatcher batchWatcher)
-        {
-            await foreach (var batch in batchWatcher.WatchBatchesAsync(token))
-                await RunDiscoveryAsync(() => coordinator.ApplyInstallChangesAsync(batch, token));
-        }
-        else if (watcher is not null)
-        {
-            await foreach (var change in watcher.WatchAsync(token))
-                await RunDiscoveryAsync(() => coordinator.ApplyInstallChangesAsync([change], token));
-        }
     }
 
     private async Task RunDiscoveryAsync(Func<Task> refresh)

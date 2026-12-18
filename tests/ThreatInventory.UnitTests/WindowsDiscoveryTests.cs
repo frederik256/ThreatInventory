@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Models;
@@ -23,7 +23,6 @@ public sealed class WindowsDiscoveryTests
         using var provider = services.BuildServiceProvider();
         Assert.Equal(OperatingSystem.IsWindows() ? 3 : 0, provider.GetServices<IInstalledAppCollector>().Count());
         Assert.Equal(OperatingSystem.IsWindows(), provider.GetService<IFileSystemScanner>() is not null);
-        Assert.Equal(OperatingSystem.IsWindows(), provider.GetService<IInstallWatcher>() is not null);
     }
 
     [Fact]
@@ -167,57 +166,6 @@ public sealed class WindowsDiscoveryTests
     }
 
     [Fact]
-    public async Task FileSystemSignalFiltersWritesAndBothSidesOfRenamesByProgramExtension()
-    {
-        var directory = Directory.CreateTempSubdirectory("threatinventory-");
-        try
-        {
-            var path = Path.Combine(directory.FullName, "portable.EXE");
-            var ignored = Path.Combine(directory.FullName, "portable.bin");
-            var renamed = Path.Combine(directory.FullName, "installed.DLL");
-            await File.WriteAllTextAsync(path, "before");
-            await File.WriteAllTextAsync(ignored, "before");
-            var settings = new ThreatInventoryOptions { Discovery = new DiscoveryOptions { ScanRoots = [directory.FullName] } };
-            var source = new FileSystemInstallSignals(Options.Create(settings),
-                NullLogger<FileSystemInstallSignals>.Instance);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var change = new TaskCompletionSource<InstallChange>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var removal = new TaskCompletionSource<InstallChange>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var addition = new TaskCompletionSource<InstallChange>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var signals = new ConcurrentQueue<InstallChange>();
-            using var subscription = source.Subscribe(signal =>
-            {
-                signals.Enqueue(signal);
-                if (signal.Path == path)
-                {
-                    if (signal.IsRemoval)
-                        removal.TrySetResult(signal);
-                    else
-                        change.TrySetResult(signal);
-                }
-                if (signal.Path == renamed && !signal.IsRemoval)
-                    addition.TrySetResult(signal);
-            }, timeout.Token);
-
-            await File.AppendAllTextAsync(ignored, "after", timeout.Token);
-            await File.AppendAllTextAsync(path, "after", timeout.Token);
-            var signal = await change.Task.WaitAsync(timeout.Token);
-            Assert.False(signal.IsRemoval);
-            Assert.Equal(DiscoverySource.FileSystem, signal.Source);
-
-            File.Delete(ignored);
-            File.Move(path, ignored);
-            var removed = await removal.Task.WaitAsync(timeout.Token);
-            Assert.True(removed.IsRemoval);
-            File.Move(ignored, renamed);
-            var added = await addition.Task.WaitAsync(timeout.Token);
-            Assert.False(added.IsRemoval);
-            Assert.DoesNotContain(signals, item => item.Path == ignored);
-        }
-        finally { directory.Delete(recursive: true); }
-    }
-
-    [Fact]
     public async Task ScannerSkipsExcludedSymlinkedAndUnreadablePaths()
     {
         var root = Path.Combine(Path.GetTempPath(), "discovery");
@@ -237,15 +185,15 @@ public sealed class WindowsDiscoveryTests
             ScanRoots = [root], ExcludePaths = [ignored], ExcludeGlobs = ["**/cache"], MaxPeHeaderReadBytes = 123
         };
         var reader = new PeReaderStub();
-        var result = await Scanner(files, reader).ScanSnapshotAsync(options, null, default);
+        var result = await Scanner(files, reader).ScanSnapshotAsync(options, default);
         Assert.Equal(included, Assert.Single(result.Apps).Id);
         Assert.Equal(blocked, Assert.Single(result.UnreadablePaths));
         Assert.Equal(123, reader.ReadCap);
-        var empty = await Scanner(files, reader).ScanSnapshotAsync(options, [], default);
+        var empty = await Scanner(files, reader).ScanSnapshotAsync(new DiscoveryOptions { ScanRoots = [] }, default);
         Assert.Empty(empty.Apps);
         Assert.Empty(empty.UnreadablePaths);
         var processed = 0;
-        await Scanner(files, reader).ScanSnapshotAsync(options, null, () => Interlocked.Increment(ref processed), default);
+        await Scanner(files, reader).ScanSnapshotAsync(options, () => Interlocked.Increment(ref processed), default);
         Assert.Equal(1, processed);
     }
 
@@ -271,14 +219,19 @@ public sealed class WindowsDiscoveryTests
             OpenFile = path =>
             {
                 opened.Add(path);
-                return new MemoryStream();
+                return new MemoryStream(path == executable ? "program"u8.ToArray() : new byte[65537]);
             }
         };
 
-        var result = await Scanner(files, new PeReaderStub()).ScanAsync(new DiscoveryOptions { ScanRoots = [root] });
+        var result = await Scanner(files, new PeReaderStub()).ScanSnapshotAsync(
+            new DiscoveryOptions { ScanRoots = [root] }, default);
 
         Assert.Equal(new[] { executable, library }, opened.Order());
-        Assert.Equal(2, result.Count);
+        Assert.Equal(2, result.Apps.Count);
+        Assert.Equal(new[] { executable, library }, result.Fingerprints.Keys.Order());
+        Assert.Equal(new BinaryFingerprint(7, DateTime.UnixEpoch,
+            Convert.ToHexStringLower(SHA256.HashData("program"u8))), result.Fingerprints[executable]);
+        Assert.Equal(new BinaryFingerprint(65537, DateTime.UnixEpoch, null), result.Fingerprints[library]);
         Assert.Equal(1, attributeReads[root]);
         Assert.Equal(1, attributeReads[folder]);
         Assert.Equal(1, attributeReads[executable]);
@@ -288,7 +241,7 @@ public sealed class WindowsDiscoveryTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ScannerSkipsScopedTargetsUnderReparseParents(bool scanDirectory)
+    public async Task ScannerSkipsRootsUnderReparseParents(bool scanDirectory)
     {
         var root = Path.Combine(Path.GetTempPath(), "discovery");
         var link = Path.Combine(root, "link");
@@ -303,7 +256,7 @@ public sealed class WindowsDiscoveryTests
         };
 
         var result = await Scanner(files, new PeReaderStub()).ScanSnapshotAsync(
-            new DiscoveryOptions { ScanRoots = [root] }, [scanDirectory ? folder : file], default);
+            new DiscoveryOptions { ScanRoots = [scanDirectory ? folder : file] }, default);
 
         Assert.Empty(result.Apps);
         Assert.Empty(result.UnreadablePaths);
@@ -331,7 +284,7 @@ public sealed class WindowsDiscoveryTests
             ScanRoots = [root], ExcludePaths = [excluded],
             ExcludeGlobs = [Path.Combine(target, "cache")], SkipReparsePoints = false
         };
-        var result = await Scanner(files, new PeReaderStub()).ScanSnapshotAsync(options, null, default);
+        var result = await Scanner(files, new PeReaderStub()).ScanSnapshotAsync(options, default);
         Assert.Equal(included, Assert.Single(result.Apps).Id);
         Assert.Empty(result.UnreadablePaths);
     }
@@ -411,6 +364,7 @@ public sealed class WindowsDiscoveryTests
             throw new InvalidOperationException("An excluded directory was traversed.");
         public string? ResolveDirectoryLink(string path) => LinkTargets.GetValueOrDefault(path) ??
             throw new InvalidOperationException("Followed a reparse point.");
+        public DateTime GetLastWriteTimeUtc(string path) => DateTime.UnixEpoch;
         public Stream Open(string path) => OpenFile(path);
     }
 

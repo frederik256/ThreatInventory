@@ -313,10 +313,10 @@ public sealed class ControlAndCliTests
         public Task<IReadOnlyList<InstalledApp>> ScanAsync(DiscoveryOptions options, CancellationToken token) =>
             throw new NotSupportedException();
 
-        public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+        public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
             CancellationToken token) => throw new NotSupportedException();
 
-        public async Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+        public async Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options,
             Action? fileProcessed, CancellationToken token)
         {
             Parallel.For(0, 128, _ => fileProcessed?.Invoke());

@@ -51,7 +51,11 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
     {
         try
         {
-            await RunRefreshAsync(true, [], cancellationToken, run);
+            run ??= QueueProgress();
+            if (run is null)
+                await RefreshAsync(cancellationToken, null);
+            else
+                await run.ExecuteAsync(() => RefreshAsync(cancellationToken, run), cancellationToken);
         }
         finally
         {
@@ -60,41 +64,10 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         }
     }
 
-    public async Task ApplyInstallChangesAsync(IReadOnlyList<InstallChange> changes,
-        CancellationToken cancellationToken = default)
+    private async Task RefreshAsync(CancellationToken token, ScanProgressTracker.Run? run)
     {
-        if (changes.Count == 0)
-            return;
-        await _scan.WaitAsync(cancellationToken);
-        try { await RunRefreshAsync(false, changes, cancellationToken); }
-        finally { _scan.Release(); }
-    }
-
-    private Task RunRefreshAsync(bool full, IReadOnlyList<InstallChange> changes, CancellationToken token,
-        ScanProgressTracker.Run? run = null)
-    {
-        run ??= QueueProgress();
-        return run is null ? RefreshAsync(full, changes, token, null) :
-            run.ExecuteAsync(() => RefreshAsync(full, changes, token, run), token);
-    }
-
-    private async Task RefreshAsync(bool full, IReadOnlyList<InstallChange> changes, CancellationToken token,
-        ScanProgressTracker.Run? run)
-    {
-        var sources = changes.Where(change => change.Source is not null)
-            .Select(change => change.Source!.Value).ToHashSet();
-        if (sources.Contains(DiscoverySource.Registry) || sources.Contains(DiscoverySource.Msix))
-            sources.Add(DiscoverySource.Winget);
-        var paths = changes.Where(change => change.Source == DiscoverySource.FileSystem && change.Path is not null)
-            .Select(change => change.Path!).Distinct(PathComparer).ToArray();
-        var scanAllFiles = full || changes.Any(change => change.Source == DiscoverySource.FileSystem && change.Path is null);
-        var removed = changes.Where(change => change is { Source: null, IsRemoval: true } &&
-            !string.IsNullOrWhiteSpace(change.AppId)).Select(change => change.AppId).ToArray();
-
-        var collectors = _collectors.Where(collector => full ||
-            collector is IRegisteredAppSnapshot snapshot && sources.Contains(snapshot.Source)).ToArray();
-        run?.StartPhase(0, collectors.Length);
-        var registered = await Task.WhenAll(collectors.Select(async collector =>
+        run?.StartPhase(0, _collectors.Length);
+        var registered = await Task.WhenAll(_collectors.Select(async collector =>
         {
             var result = collector is IRegisteredAppSnapshot snapshot
                 ? (Source: (DiscoverySource?)snapshot.Source, Apps: await snapshot.TryCollectSnapshotAsync(token))
@@ -103,54 +76,53 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             return result;
         }));
         run?.CompletePhase(0);
-        var scoped = _scanner as IScopedFileSystemScanner;
         FileSystemSnapshot? files = null;
-        if (scoped is not null && (scanAllFiles || paths.Length != 0))
+        if (run is not null && _scanner is IReportingFileSystemScanner reporting)
         {
-            var scope = scanAllFiles ? null : paths;
-            if (run is not null && scoped is IReportingFileSystemScanner reporting)
-            {
-                run.StartPhase(1, null);
-                files = await reporting.ScanSnapshotAsync(options.Value.Discovery, scope, () => run.Advance(1), token);
-            }
-            else
-            {
-                run?.StartPhase(1, 1, "scans");
-                files = await scoped.ScanSnapshotAsync(options.Value.Discovery, scope, token);
-            }
+            run.StartPhase(1, null);
+            files = await reporting.ScanSnapshotAsync(options.Value.Discovery, () => run.Advance(1), token);
         }
-        else if (scanAllFiles && _scanner is not null)
+        else if (_scanner is not null)
         {
             run?.StartPhase(1, 1, "scans");
-            files = new FileSystemSnapshot(await _scanner.ScanAsync(options.Value.Discovery, token), []);
+            files = _scanner is ISnapshotFileSystemScanner scanner
+                ? await scanner.ScanSnapshotAsync(options.Value.Discovery, token)
+                : new FileSystemSnapshot(await _scanner.ScanAsync(options.Value.Discovery, token), []);
         }
         if (files is not null)
             run?.CompletePhase(1);
         else
             run?.SkipPhase(1);
 
-        if (registered.All(result => result.Apps is null) && files is null && removed.Length == 0 && !full)
-            return;
-
-        var updatedSources = registered.Where(result => result.Apps is not null && result.Source.HasValue)
-            .Select(result => result.Source!.Value).ToHashSet();
-        foreach (var result in registered.Where(result => result.Source is { } source &&
-            (full || sources.Contains(source)) && result.Apps is null))
-            logger.LogDebug("Discovery source {Source} was unavailable; retained its previous evidence.", result.Source);
+        var unavailable = registered.Where(result => result.Apps is null).Select(result => result.Source).ToHashSet();
+        foreach (var source in unavailable)
+            logger.LogDebug("Discovery source {Source} was unavailable; retained its previous evidence.", source);
 
         run?.StartPhase(2, 1);
-        var discovered = registered.SelectMany(result => result.Apps ?? []).Concat(files?.Apps ?? []).ToArray();
+        var observedFiles = files?.Apps.Select(app => new ScanManifestEntry(DiscoverySource.FileSystem, app,
+            files.Fingerprints.GetValueOrDefault(app.Id))).ToArray() ?? [];
+        var observed = registered.SelectMany(result => (result.Apps ?? [])
+            .Select(app => new ScanManifestEntry(result.Source, app))).Concat(observedFiles).ToArray();
         await stateStore.UpdateAsync(Reconcile, token);
         run?.CompletePhase(2);
 
         ThreatInventoryState Reconcile(ThreatInventoryState state)
         {
             var completed = clock.GetUtcNow();
-            if (removed.Length > 0)
-                state = StateReconciler.ReconcileRemovals(state, removed, completed);
+            var previous = state.DiscoveryManifest ?? new ScanManifest();
+            var manifest = previous.Reconcile(observed, IsCovered);
+            var manifestSources = manifest.Entries.Select(entry => entry.Source).ToHashSet();
+            var manifestPaths = manifest.Entries.Where(entry => entry.Source == DiscoverySource.FileSystem)
+                .Select(entry => entry.KeyId).ToHashSet(PathComparer);
+
+            bool KeepLegacyEvidence(VersionEvidence evidence) => evidence.Source == DiscoverySource.FileSystem
+                ? evidence.Location is { } path
+                    ? !manifestPaths.Contains(path) && FileWasNotCovered(path)
+                    : files is null
+                : unavailable.Contains(evidence.Source) && !manifestSources.Contains(evidence.Source);
 
             var intact = state.Apps.SelectMany(app => app.Evidence
-                .Where(KeepEvidence)
+                .Where(KeepLegacyEvidence)
                 .GroupBy(evidence => (evidence.Source, evidence.Location))
                 .Select(group =>
                 {
@@ -167,73 +139,64 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
                         Evidence = group.ToArray()
                     };
                 }));
-            var apps = MergeApps(discovered.Concat(intact));
-            var reconciled = StateReconciler.ReconcileFullDiscovery(state, apps, completed);
-            if (!full)
-            {
-                reconciled = reconciled with { LastDiscoveryScanUtc = state.LastDiscoveryScanUtc };
-                if (removed.Length == 0 && SameApps(state.Apps, reconciled.Apps) &&
-                    state.Findings.SequenceEqual(reconciled.Findings) && state.Snoozes.SequenceEqual(reconciled.Snoozes))
-                    return state;
-            }
-            return reconciled;
+            var apps = MergeApps(manifest.Entries.Select(entry => entry.App).Concat(intact), state.Apps);
+            return StateReconciler.ReconcileFullDiscovery(state, apps, completed) with { DiscoveryManifest = manifest };
         }
 
-        bool KeepEvidence(VersionEvidence evidence)
-        {
-            if (updatedSources.Contains(evidence.Source))
-                return false;
-            if (evidence.Source == DiscoverySource.FileSystem && files is not null)
-            {
-                if (evidence.Location is not { } location)
-                    return !scanAllFiles;
-                if (scanAllFiles || paths.Any(path => Contains(path, location)))
-                    return files.UnreadablePaths.Any(path => Contains(path, location));
-            }
-            return !full || evidence.Source == DiscoverySource.FileSystem ||
-                _collectors.OfType<IRegisteredAppSnapshot>().Any(collector => collector.Source == evidence.Source);
-        }
+        bool IsCovered(ScanManifestEntry entry) => entry.Source == DiscoverySource.FileSystem
+            ? !FileWasNotCovered(entry.KeyId) : !unavailable.Contains(entry.Source);
+
+        bool FileWasNotCovered(string path) => files is null ||
+            files.UnreadablePaths.Any(unreadable => Contains(unreadable, path));
     }
 
-    private static bool SameApps(IReadOnlyList<InstalledApp> before, IReadOnlyList<InstalledApp> after) =>
-        before.Count == after.Count && before.Zip(after).All(pair =>
-            pair.First == (pair.Second with { Evidence = pair.First.Evidence }) &&
-            pair.First.Evidence.SequenceEqual(pair.Second.Evidence));
-
-    private static InstalledApp[] MergeApps(IEnumerable<InstalledApp> apps) => apps
-        .Where(app => !string.IsNullOrWhiteSpace(app.ProductName) && !string.IsNullOrWhiteSpace(app.InstalledVersion))
-        .GroupBy(app => NormalizeProduct(app.ProductName), StringComparer.Ordinal)
-        .SelectMany(product =>
-        {
-            var groups = product.GroupBy(app => NormalizeProduct(app.Vendor ?? ""), StringComparer.Ordinal).ToArray();
-            var known = groups.Where(group => group.Key.Length > 0).ToArray();
-            if (known.Length == 1)
-                return new[] { (Product: product.Key, Vendor: known[0].Key, Apps: product.AsEnumerable()) };
-            return groups.Select(group => (Product: product.Key, Vendor: group.Key, Apps: group.AsEnumerable()));
-        })
-        .Select(group =>
-        {
-            var preferred = group.Apps.OrderBy(app => app.Evidence.Select(evidence => evidence.Source).DefaultIfEmpty().Min())
-                .ThenBy(app => Version.TryParse(app.InstalledVersion, out var version) ? version : null)
-                .ThenBy(app => app.InstalledVersion, StringComparer.Ordinal)
-                .ThenBy(app => app.ProductName, StringComparer.Ordinal)
-                .ThenBy(app => app.Vendor, StringComparer.Ordinal)
-                .ThenBy(app => app.InstallDirectory, StringComparer.Ordinal)
-                .ThenBy(app => app.Id, StringComparer.Ordinal).ToArray();
-            var key = $"{group.Product.Length}:{group.Product}{group.Vendor}";
-            var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
-            return preferred[0] with
+    private static InstalledApp[] MergeApps(IEnumerable<InstalledApp> apps, IReadOnlyList<InstalledApp> previous)
+    {
+        var knownVendors = previous.Where(app => !string.IsNullOrWhiteSpace(app.Vendor))
+            .ToLookup(app => NormalizeProduct(app.ProductName), StringComparer.Ordinal);
+        return apps
+            .Where(app => !string.IsNullOrWhiteSpace(app.ProductName) && !string.IsNullOrWhiteSpace(app.InstalledVersion))
+            .GroupBy(app => NormalizeProduct(app.ProductName), StringComparer.Ordinal)
+            .SelectMany(product =>
             {
-                Id = id,
-                Vendor = preferred.Select(app => app.Vendor).FirstOrDefault(vendor => !string.IsNullOrWhiteSpace(vendor)),
-                InstallDirectory = preferred.Select(app => app.InstallDirectory)
-                    .FirstOrDefault(directory => !string.IsNullOrWhiteSpace(directory)),
-                Evidence = preferred.SelectMany(app => app.Evidence).Distinct()
-                    .OrderBy(evidence => evidence.Source).ThenBy(evidence => evidence.Version, StringComparer.Ordinal)
-                    .ThenBy(evidence => evidence.Location, StringComparer.Ordinal)
-                    .ThenBy(evidence => evidence.IsFileVersion).ToArray()
-            };
-        }).OrderBy(app => app.Id, StringComparer.Ordinal).ToArray();
+                var groups = product.GroupBy(app => NormalizeProduct(app.Vendor ?? ""), StringComparer.Ordinal).ToArray();
+                var known = groups.Where(group => group.Key.Length > 0).ToArray();
+                if (known.Length == 1)
+                    return new[] { (Product: product.Key, Vendor: known[0].Key, Apps: product.AsEnumerable()) };
+                if (known.Length == 0 && knownVendors[product.Key].ToArray() is [var prior] &&
+                    product.SelectMany(app => app.Evidence)
+                        .Where(evidence => evidence is { Source: DiscoverySource.FileSystem, Location: not null })
+                        .Intersect(prior.Evidence).Any())
+                {
+                    return new[] { (Product: product.Key, Vendor: NormalizeProduct(prior.Vendor!),
+                        Apps: product.Select(app => app with { Vendor = prior.Vendor })) };
+                }
+                return groups.Select(group => (Product: product.Key, Vendor: group.Key, Apps: group.AsEnumerable()));
+            })
+            .Select(group =>
+            {
+                var preferred = group.Apps.OrderBy(app => app.Evidence.Select(evidence => evidence.Source).DefaultIfEmpty().Min())
+                    .ThenBy(app => Version.TryParse(app.InstalledVersion, out var version) ? version : null)
+                    .ThenBy(app => app.InstalledVersion, StringComparer.Ordinal)
+                    .ThenBy(app => app.ProductName, StringComparer.Ordinal)
+                    .ThenBy(app => app.Vendor, StringComparer.Ordinal)
+                    .ThenBy(app => app.InstallDirectory, StringComparer.Ordinal)
+                    .ThenBy(app => app.Id, StringComparer.Ordinal).ToArray();
+                var key = $"{group.Product.Length}:{group.Product}{group.Vendor}";
+                var id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)));
+                return preferred[0] with
+                {
+                    Id = id,
+                    Vendor = preferred.Select(app => app.Vendor).FirstOrDefault(vendor => !string.IsNullOrWhiteSpace(vendor)),
+                    InstallDirectory = preferred.Select(app => app.InstallDirectory)
+                        .FirstOrDefault(directory => !string.IsNullOrWhiteSpace(directory)),
+                    Evidence = preferred.SelectMany(app => app.Evidence).Distinct()
+                        .OrderBy(evidence => evidence.Source).ThenBy(evidence => evidence.Version, StringComparer.Ordinal)
+                        .ThenBy(evidence => evidence.Location, StringComparer.Ordinal)
+                        .ThenBy(evidence => evidence.IsFileVersion).ToArray()
+                };
+            }).OrderBy(app => app.Id, StringComparer.Ordinal).ToArray();
+    }
 
     private static string NormalizeProduct(string product)
     {

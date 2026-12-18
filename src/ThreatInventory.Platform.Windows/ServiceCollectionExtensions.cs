@@ -20,12 +20,6 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IScanFileSystem, ScanFileSystem>();
         services.TryAddSingleton<IPeVersionInfoReader, PeVersionInfoReader>();
         services.TryAddSingleton<IFileSystemScanner, WindowsFileSystemScanner>();
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IInstallSignalSource, RegistryInstallSignals>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IInstallSignalSource, EventLogInstallSignals>());
-        services.TryAddEnumerable(ServiceDescriptor.Singleton<IInstallSignalSource, FileSystemInstallSignals>());
-        services.TryAddSingleton<IInstallWatcher>(provider => new WindowsInstallWatcher(
-            provider.GetServices<IInstallSignalSource>(), provider.GetRequiredService<TimeProvider>(),
-            TimeSpan.FromSeconds(2)));
         return services;
     }
 }

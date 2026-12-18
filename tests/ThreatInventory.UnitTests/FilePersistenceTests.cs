@@ -149,6 +149,25 @@ public sealed class FilePersistenceTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => new JsonStateStore(StatePath, _permissions).LoadAsync());
     }
 
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{\"schemaVersion\":2,\"entries\":[]}")]
+    [InlineData("{\"schemaVersion\":1,\"entries\":[null]}")]
+    [InlineData("{\"schemaVersion\":1,\"entries\":[{\"source\":\"Registry\",\"app\":null}]}")]
+    public async Task InvalidManifestDoesNotDiscardAnOtherwiseValidState(string manifest)
+    {
+        _permissions.EnsureDirectory(Path.GetDirectoryName(StatePath)!);
+        await File.WriteAllTextAsync(StatePath, $$"""
+            {"schemaVersion":1,"discoveryManifest":{{manifest}},
+             "apps":[{"id":"app","productName":"Editor","installedVersion":"1.0"}]}
+            """);
+
+        var state = await new JsonStateStore(StatePath, _permissions).LoadAsync();
+
+        Assert.Null(state.DiscoveryManifest);
+        Assert.Equal("Editor", Assert.Single(state.Apps).ProductName);
+    }
+
     [Fact]
     public async Task SecretsRoundTripAndReplaceOldValues()
     {
