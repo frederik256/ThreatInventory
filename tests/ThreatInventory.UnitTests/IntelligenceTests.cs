@@ -110,6 +110,30 @@ public sealed class IntelligenceTests
     }
 
     [Fact]
+    public async Task ResolvesPatchedAppsWhenAnotherProductHasIncompleteAdvisoryDetails()
+    {
+        var now = DateTimeOffset.UtcNow;
+        Finding Prior(string app) => new($"intel:Vulnerability:ADV:{app}", app, FindingType.Vulnerability, FindingSeverity.High)
+        {
+            Freshness = new(OsvFeed.FeedName, now)
+        };
+        var store = new MemoryStore { State = new()
+        {
+            Apps = [new("a", "Busy", "1.0"), new("b", "Busy", "1.0"), new("patched", "Patched", "2.0")],
+            Findings = [Prior("a"), Prior("b"), Prior("patched")]
+        } };
+        var osv = new TestFeed(OsvFeed.FeedName, (_, _) => Task.FromResult<IntelligenceFeedResult>(new([], null)
+        {
+            IsComplete = false, IncompleteAppIds = new HashSet<string> { "a" }
+        }));
+
+        await Engine(store, osv).RunAsync();
+
+        Assert.Equal("patched", Assert.Single(store.State.Findings, item => item.Status == FindingStatus.Resolved).AppId);
+        Assert.Equal(2, store.State.Findings.Count(item => item.Status == FindingStatus.Active));
+    }
+
+    [Fact]
     public async Task PreservesSnoozeAndFailedFeedFindingsUntilACompleteScanClearsThem()
     {
         const string id = "intel:Vulnerability:CVE-2025-1234:a";

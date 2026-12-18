@@ -18,6 +18,7 @@ public sealed record IntelligenceFeedResult(IReadOnlyList<Finding> Findings, Fee
     public IReadOnlyList<ProductRelease> Releases { get; init; } = [];
     public IReadOnlySet<string> KnownExploitedCves { get; init; } = new HashSet<string>();
     public bool IsComplete { get; init; } = true;
+    public IReadOnlySet<string>? IncompleteAppIds { get; init; }
 }
 
 public interface IEmailNotifier

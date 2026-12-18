@@ -138,6 +138,7 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
 
         Assert.False(result.IsComplete);
         Assert.Equal(129, result.Findings.Count);
+        Assert.Equal("a", Assert.Single(Assert.IsAssignableFrom<IReadOnlySet<string>>(result.IncompleteAppIds)));
         var overflow = Assert.Single(result.Findings, finding => finding.VulnerabilityId == "TEST-129");
         Assert.NotNull(result.Findings.First().Freshness?.PublishedAtUtc);
         Assert.Null(overflow.RecommendedVersion);

@@ -21,6 +21,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         var cache = original.FeedCache.ToDictionary(item => item.FeedName, StringComparer.Ordinal);
         var results = new List<IntelligenceFeedResult>();
         var completed = new HashSet<string>(StringComparer.Ordinal);
+        var incompleteApps = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var releaseFeeds = 0;
         var completedReleaseFeeds = 0;
         foreach (var feed in feeds)
@@ -40,6 +41,11 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                     completed.Add(feed.Name);
                     if (suppliesReleases)
                         completedReleaseFeeds++;
+                }
+                else if (result.IncompleteAppIds is { } ids)
+                {
+                    incompleteApps[feed.Name] = ids.Where(groups.ContainsKey)
+                        .SelectMany(id => groups[id]).Select(app => app.Id).ToHashSet(StringComparer.Ordinal);
                 }
             }
             catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException or JsonException ||
@@ -62,13 +68,14 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         var kev = new HashSet<string>(results.SelectMany(result => result.KnownExploitedCves),
             StringComparer.OrdinalIgnoreCase);
         await store.UpdateAsync(current => Reconcile(current, now, previous, kev, matches, releases, cache,
-            completed, releaseFeeds == completedReleaseFeeds, releaseFeeds > 0), cancellationToken).ConfigureAwait(false);
+            completed, incompleteApps, releaseFeeds == completedReleaseFeeds, releaseFeeds > 0), cancellationToken).ConfigureAwait(false);
     }
 
     private static ThreatInventoryState Reconcile(ThreatInventoryState current, DateTimeOffset now,
         Dictionary<string, InstalledApp> previous, HashSet<string> kev, IEnumerable<Finding> matches,
         Dictionary<string, ProductRelease> releases, Dictionary<string, FeedCacheEntry> cache,
-        HashSet<string> completed, bool releasesComplete, bool hasReleaseFeeds)
+        HashSet<string> completed, Dictionary<string, HashSet<string>> incompleteApps,
+        bool releasesComplete, bool hasReleaseFeeds)
     {
         var evaluated = current.Apps.Where(app => previous.TryGetValue(app.Id, out var scanned) &&
                 ProductIdentity.Key(app) == ProductIdentity.Key(scanned) &&
@@ -90,7 +97,8 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                     && evaluated.ContainsKey(prior.AppId) && prior.Freshness is { } freshness
                     && (prior.Type == FindingType.Outdated
                         ? hasReleaseFeeds && releasesComplete
-                        : completed.Contains(freshness.FeedName));
+                        : completed.Contains(freshness.FeedName) ||
+                          (incompleteApps.TryGetValue(freshness.FeedName, out var ids) && !ids.Contains(prior.AppId)));
                 findings.Add(prior.Id, canResolve && prior.Status != FindingStatus.Resolved
                     ? prior with { Status = FindingStatus.Resolved, ResolvedAtUtc = now }
                     : prior);

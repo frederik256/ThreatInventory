@@ -33,7 +33,7 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
 
         var baseUri = new Uri(settings.OsvBaseUrl.TrimEnd('/') + "/");
         var matches = new Dictionary<string, List<IGrouping<PackageQuery, InstalledApp>>>(StringComparer.Ordinal);
-        var recognizedMatches = true;
+        var incomplete = new HashSet<string>(StringComparer.Ordinal);
         foreach (var batch in groups.Chunk(BatchSize))
         {
             var pending = batch.Select(group => (Group: group, Page: (string?)null)).ToArray();
@@ -67,7 +67,7 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                     {
                         if (vulnerability.Text("id") is not { } id || id is "." or ".." || !AdvisoryId().IsMatch(id))
                         {
-                            recognizedMatches = false;
+                            MarkIncomplete(pending[i].Group);
                             continue;
                         }
                         if (!matches.TryGetValue(id, out var affected))
@@ -83,21 +83,22 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
         }
 
         var findings = new List<Finding>();
-        var complete = recognizedMatches && matches.Count <= MaxAdvisoryLookups;
-        var advisoryResults = new List<IntelligenceFeedResult>();
         foreach (var chunk in matches.Take(MaxAdvisoryLookups).Chunk(8))
-            advisoryResults.AddRange(await Task.WhenAll(chunk.Select(item => QueryAdvisoryAsync(item.Key, item.Value)))
-                .ConfigureAwait(false));
-
-        foreach (var result in advisoryResults)
         {
-            findings.AddRange(result.Findings);
-            complete &= result.IsComplete;
+            var advisoryResults = await Task.WhenAll(chunk.Select(item => QueryAdvisoryAsync(item.Key, item.Value)))
+                .ConfigureAwait(false);
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                findings.AddRange(advisoryResults[i].Findings);
+                if (!advisoryResults[i].IsComplete)
+                    MarkIncomplete(chunk[i].Value.SelectMany(group => group));
+            }
         }
         var batchFreshness = new FeedFreshness(Name, timeProvider.GetUtcNow());
         foreach (var (id, affected) in matches.Skip(MaxAdvisoryLookups))
         {
             var link = AdvisoryLink(Uri.EscapeDataString(id));
+            MarkIncomplete(affected.SelectMany(group => group));
             foreach (var app in affected.SelectMany(group => group))
                 findings.Add(new(FeedData.FindingKey(app.Id, FindingType.Vulnerability, id), app.Id,
                     FindingType.Vulnerability, FindingSeverity.Medium)
@@ -107,7 +108,13 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                     Freshness = batchFreshness
                 });
         }
-        return new(findings, null) { IsComplete = complete };
+        return new(findings, null) { IsComplete = incomplete.Count == 0, IncompleteAppIds = incomplete };
+
+        void MarkIncomplete(IEnumerable<InstalledApp> affected)
+        {
+            foreach (var app in affected)
+                incomplete.Add(app.Id);
+        }
 
         async Task<IntelligenceFeedResult> QueryAdvisoryAsync(string id, List<IGrouping<PackageQuery, InstalledApp>> affected)
         {

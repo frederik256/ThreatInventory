@@ -106,8 +106,9 @@ names, host paths, or the full inventory. Set, for example,
 canonically named `example`. Queries are deduplicated and sent in batches;
 OSV returns IDs from the batch API. Each scan fetches details for up to 128
 distinct matches; additional matches still produce findings, but may lack a
-fixed version, CVE aliases, or advisory-specific severity. NVD support is not
-included.
+fixed version, CVE aliases, or advisory-specific severity. Incomplete advisory
+details only prevent stale-finding resolution for the affected apps; an OSV
+batch failure still prevents OSV-wide resolution. NVD support is not included.
 
 Bulk GET payloads and their HTTP validators are persisted in state for conditional
 requests. The `Intelligence` section configures endpoints (`MozillaUrl`,
