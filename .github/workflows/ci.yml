@@ -46,6 +46,50 @@ jobs:
           name: integration-results
           path: TestResults/*.trx
 
+  intelligence-windows:
+    name: Intelligence HTTP tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Run the WireMock HTTP suite
+        shell: pwsh
+        env:
+          THREATINVENTORY_TEST_WIREMOCK_URL: http://127.0.0.1:18080/
+        run: |
+          $jar = Join-Path $env:RUNNER_TEMP 'wiremock-standalone-3.13.1.jar'
+          Invoke-WebRequest 'https://repo.maven.apache.org/maven2/org/wiremock/wiremock-standalone/3.13.1/wiremock-standalone-3.13.1.jar' -OutFile $jar -MaximumRetryCount 3
+          $server = Start-Process java -ArgumentList ('-jar "{0}" --port 18080 --bind-address 127.0.0.1' -f $jar) -PassThru
+          try {
+            $ready = $false
+            for ($attempt = 0; $attempt -lt 30; $attempt++) {
+              try {
+                Invoke-WebRequest "${env:THREATINVENTORY_TEST_WIREMOCK_URL}__admin/health" -TimeoutSec 2 | Out-Null
+                $ready = $true
+                break
+              } catch {
+                Start-Sleep -Seconds 1
+              }
+            }
+            if (-not $ready) { throw 'WireMock did not start.' }
+            dotnet test tests/ThreatInventory.IntegrationTests --configuration Release --filter FullyQualifiedName~IntelligenceHttpTests --logger trx --results-directory TestResults
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Stop-Process -Id $server.Id -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: intelligence-results-windows
+          path: TestResults/*.trx
+
   e2e:
     name: End-to-end tests
     runs-on: ubuntu-latest
