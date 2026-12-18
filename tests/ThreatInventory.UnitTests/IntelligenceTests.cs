@@ -89,6 +89,29 @@ public sealed class IntelligenceTests
     }
 
     [Fact]
+    public async Task OutdatedUsesTheBaselineForEachInstalledReleaseTrack()
+    {
+        var store = new MemoryStore { State = new()
+        {
+            Apps = [new("lts", "Jenkins", "2.580.3"), new("lts-copy", "Jenkins", "2.580.3"),
+                new("weekly", "Jenkins", "2.594")]
+        } };
+        var now = DateTimeOffset.UtcNow;
+        var feed = new TestFeed(EndOfLifeFeed.FeedName, (_, _) => Task.FromResult<IntelligenceFeedResult>(new([], null)
+        {
+            Releases = [
+                new("jenkins", "2.580.3", new(EndOfLifeFeed.FeedName, now), false, null) { AppId = "lts" },
+                new("jenkins", "2.595", new(EndOfLifeFeed.FeedName, now), false, null) { AppId = "weekly" }]
+        }));
+
+        await Engine(store, feed).RunAsync();
+
+        var finding = Assert.Single(store.State.Findings);
+        Assert.Equal("weekly", finding.AppId);
+        Assert.Equal("2.595", finding.RecommendedVersion);
+    }
+
+    [Fact]
     public async Task KevMatchesAnUpstreamCveWithoutCreatingACveFinding()
     {
         var store = new MemoryStore { State = new() { Apps = [new("a", "App", "1.0")] } };

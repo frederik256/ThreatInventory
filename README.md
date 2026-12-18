@@ -95,7 +95,8 @@ inventory and records vulnerable, end-of-life (including approaching EOL), and
 outdated versions in local state. Vendor release metadata (Mozilla Firefox and
 Google Chrome for the host platform) wins against comparable open metadata unless a newer
 publication is available. The endoflife.date bulk snapshot also covers products
-identified by catalog names or aliases. CISA KEV enriches matched vulnerability
+identified by catalog names or aliases; Jenkins LTS is compared with its
+matched LTS cycle rather than the weekly release. CISA KEV enriches matched vulnerability
 IDs and CVE aliases; KEV alone does not establish that an installed version is
 affected. OSV notices listing upstream CVEs keep the notice as a single finding.
 

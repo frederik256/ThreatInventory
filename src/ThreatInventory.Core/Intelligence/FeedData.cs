@@ -5,7 +5,10 @@ using ThreatInventory.Core.Models;
 namespace ThreatInventory.Core.Intelligence;
 
 public sealed record ProductRelease(string Product, string Version, FeedFreshness Freshness, bool IsVendor,
-    Uri? AdvisoryUrl);
+    Uri? AdvisoryUrl)
+{
+    public string? AppId { get; init; }
+}
 
 internal static class FeedData
 {

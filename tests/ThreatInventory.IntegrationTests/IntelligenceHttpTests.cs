@@ -83,17 +83,23 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
     {
         const string path = "/eol-jenkins";
         await _wireMock.StubAsync("GET", path, """
-            {"result":[{"name":"jenkins","releases":[{"name":"2","isEol":false},
-            {"name":"2.568","isEol":true,"eolFrom":"2024-10-01"}]}]}
+            {"result":[{"name":"jenkins","releases":[{"name":"2","isEol":false,"latest":{"name":"2.595"}},
+            {"name":"2.580","isLts":true,"isEol":false,"latest":{"name":"2.580.3"}},
+            {"name":"2.568","isLts":true,"isEol":true,"eolFrom":"2024-10-01","latest":{"name":"2.568.3"}}]}]}
             """);
         var options = Settings(path);
         using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
         var result = await new EndOfLifeFeed(http, options, TimeProvider.System).QueryAsync(
-            [new("lts", "Jenkins", "2.568.3"), new("weekly", "Jenkins", "2.569")], null);
+            [new("lts", "Jenkins", "2.568.3"), new("weekly", "Jenkins", "2.569"),
+             new("patched-lts", "Jenkins", "2.580.3")], null);
 
         var finding = Assert.Single(result.Findings);
         Assert.Equal("lts", finding.AppId);
         Assert.Equal(FindingSeverity.High, finding.Severity);
+        Assert.Equal("2.580.3", finding.RecommendedVersion);
+        Assert.Equal("2.568.3", Assert.Single(result.Releases, release => release.AppId == "lts").Version);
+        Assert.Equal("2.580.3", Assert.Single(result.Releases, release => release.AppId == "patched-lts").Version);
+        Assert.Equal("2.595", Assert.Single(result.Releases, release => release.AppId == "weekly").Version);
     }
 
     [Fact]

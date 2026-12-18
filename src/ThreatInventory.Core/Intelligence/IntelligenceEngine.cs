@@ -62,8 +62,11 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                 AppId = app.Id,
                 Id = FeedData.FindingKey(app.Id, finding.Type, finding.VulnerabilityId)
             }));
-        var releases = results.SelectMany(result => result.Releases).GroupBy(release => release.Product)
-            .ToDictionary(group => group.Key, group => group.Aggregate(PreferRelease), StringComparer.Ordinal);
+        var releases = results.SelectMany(result => result.Releases)
+            .SelectMany(release => release.AppId is null ? [release] :
+                groups.GetValueOrDefault(release.AppId, []).Select(app => release with { AppId = app.Id }))
+            .GroupBy(release => (release.Product, release.AppId))
+            .ToDictionary(group => group.Key, group => group.Aggregate(PreferRelease));
         var previous = original.Apps.ToDictionary(app => app.Id, StringComparer.Ordinal);
         var kev = new HashSet<string>(results.SelectMany(result => result.KnownExploitedCves),
             StringComparer.OrdinalIgnoreCase);
@@ -73,7 +76,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
 
     private static ThreatInventoryState Reconcile(ThreatInventoryState current, DateTimeOffset now,
         Dictionary<string, InstalledApp> previous, HashSet<string> kev, IEnumerable<Finding> matches,
-        Dictionary<string, ProductRelease> releases, Dictionary<string, FeedCacheEntry> cache,
+        Dictionary<(string Product, string? AppId), ProductRelease> releases, Dictionary<string, FeedCacheEntry> cache,
         HashSet<string> completed, Dictionary<string, HashSet<string>> incompleteApps,
         bool releasesComplete, bool hasReleaseFeeds)
     {
@@ -141,10 +144,12 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
         };
     }
 
-    private static Finding? Outdated(InstalledApp app, IReadOnlyDictionary<string, ProductRelease> releases)
+    private static Finding? Outdated(InstalledApp app,
+        IReadOnlyDictionary<(string Product, string? AppId), ProductRelease> releases)
     {
-        if (!releases.TryGetValue(ProductIdentity.Key(app), out var release) ||
-            !(ProductIdentity.CompareVersions(app.InstalledVersion, release.Version) < 0))
+        var product = ProductIdentity.Key(app);
+        var release = releases.GetValueOrDefault((product, app.Id)) ?? releases.GetValueOrDefault((product, null));
+        if (release is null || !(ProductIdentity.CompareVersions(app.InstalledVersion, release.Version) < 0))
             return null;
         return new(FeedData.FindingKey(app.Id, FindingType.Outdated), app.Id, FindingType.Outdated, FindingSeverity.Low)
         {

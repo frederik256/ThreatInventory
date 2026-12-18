@@ -45,8 +45,8 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                     (group.Key != "firefox-esr" || cycle.True("isLts"))).ToArray();
             var link = product.TryGetProperty("links", out var links) ? FeedData.PublicLink(links.Text("html")) : null;
             var latestCycle = cycles.FirstOrDefault(cycle => !cycle.True("isEol") && LatestVersion(cycle) is not null
-                && (group.Key != "firefox" || !cycle.True("isLts")));
-            if (LatestVersion(latestCycle) is { } version)
+                && (group.Key is not ("firefox" or "jenkins") || !cycle.True("isLts")));
+            if (group.Key != "jenkins" && LatestVersion(latestCycle) is { } version)
                 releases.Add(new(group.Key, version, snapshot.Freshness(LatestDate(latestCycle)), false, link));
 
             foreach (var app in group)
@@ -57,8 +57,6 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                     .Where(candidate => candidate.Specificity > 0)
                     .OrderByDescending(candidate => candidate.Specificity)
                     .FirstOrDefault().Cycle;
-                if (cycle.ValueKind == JsonValueKind.Undefined)
-                    continue;
                 var eol = cycle.Date("eolFrom")?.UtcDateTime.Date;
                 var ended = cycle.True("isEol");
                 if (group.Key == "firefox" && cycle.True("isLts"))
@@ -69,12 +67,26 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
                     ended = false;
                 }
                 ended |= eol <= today;
+                var recommendedCycle = latestCycle;
+                if (group.Key == "jenkins")
+                {
+                    var baseline = cycle.True("isLts") ? cycle : latestCycle;
+                    if (LatestVersion(baseline) is { } jenkinsVersion)
+                        releases.Add(new(group.Key, jenkinsVersion, snapshot.Freshness(LatestDate(baseline)), false, link)
+                        {
+                            AppId = app.Id
+                        });
+                    if (cycle.True("isLts"))
+                        recommendedCycle = cycles.FirstOrDefault(candidate => candidate.True("isLts") &&
+                            !candidate.True("isEol") && !(candidate.Date("eolFrom")?.UtcDateTime.Date <= today) &&
+                            LatestVersion(candidate) is not null);
+                }
                 if (!ended && !(eol <= warning))
                     continue;
                 findings.Add(new(FeedData.FindingKey(app.Id, FindingType.EndOfLife), app.Id, FindingType.EndOfLife,
                     ended ? FindingSeverity.High : FindingSeverity.Medium)
                 {
-                    RecommendedVersion = LatestVersion(latestCycle),
+                    RecommendedVersion = LatestVersion(recommendedCycle),
                     IsApproachingEndOfLife = !ended,
                     AdvisoryUrl = link,
                     Freshness = snapshot.Freshness(document.RootElement.Date("generated_at"))
