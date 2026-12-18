@@ -25,6 +25,42 @@ public sealed class WindowsDiscoveryTests
         Assert.Equal(OperatingSystem.IsWindows(), provider.GetService<IInstallWatcher>() is not null);
     }
 
+    [Theory]
+    [InlineData("..")]
+    [InlineData("../secret.txt")]
+    [InlineData("..\\secret.txt")]
+    [InlineData("folder/../secret.txt")]
+    [InlineData("folder\\..\\secret.txt")]
+    public void ScanFileSystemOpenRejectsPathsContainingParentSegments(string path)
+    {
+        var exception = Assert.Throws<ArgumentException>(() => new ScanFileSystem().Open(path));
+        Assert.Equal("Invalid file path", exception.Message);
+    }
+
+    [Fact]
+    public void ScanFileSystemOpenRejectsNullPath()
+    {
+        var exception = Assert.Throws<ArgumentException>(() => new ScanFileSystem().Open(null!));
+        Assert.Equal("Invalid file path", exception.Message);
+    }
+
+    [Fact]
+    public void ScanFileSystemOpenReadsExistingFileWithoutParentSegments()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        File.WriteAllText(path, "content");
+        try
+        {
+            using var stream = new ScanFileSystem().Open(path);
+            using var reader = new StreamReader(stream);
+            Assert.Equal("content", reader.ReadToEnd());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     [Fact]
     public async Task RegistryIgnoresSystemComponentsAndIncompleteEntries()
     {

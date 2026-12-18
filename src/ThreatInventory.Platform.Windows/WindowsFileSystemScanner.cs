@@ -38,8 +38,15 @@ internal sealed class ScanFileSystem : IScanFileSystem
     public FileAttributes Attributes(string path) => File.GetAttributes(path);
     public IEnumerable<string> Entries(string path) => Directory.EnumerateFileSystemEntries(path);
     public string? ResolveDirectoryLink(string path) => Directory.ResolveLinkTarget(path, returnFinalTarget: true)?.FullName;
-    public Stream Open(string path) => new FileStream(path, FileMode.Open, FileAccess.Read,
-        FileShare.ReadWrite | FileShare.Delete, bufferSize: 0, FileOptions.RandomAccess);
+    public Stream Open(string path)
+    {
+        if (path == null || path.Contains(".."))
+        {
+            throw new ArgumentException("Invalid file path");
+        }
+        return new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete, bufferSize: 0, FileOptions.RandomAccess);
+    }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, EntryPoint = "GetVolumePathNameW")]
     [return: MarshalAs(UnmanagedType.Bool)]
