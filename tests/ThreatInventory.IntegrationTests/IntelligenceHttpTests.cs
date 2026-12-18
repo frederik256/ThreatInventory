@@ -59,6 +59,24 @@ public sealed class IntelligenceHttpTests : IClassFixture<IntelligenceHttpTests.
     }
 
     [Fact]
+    public async Task EndOfLifePrefersTheSpecificRetiredJenkinsLtsCycleOverWeekly()
+    {
+        const string path = "/eol-jenkins";
+        await _wireMock.StubAsync("GET", path, """
+            {"result":[{"name":"jenkins","releases":[{"name":"2","isEol":false},
+            {"name":"2.568","isEol":true,"eolFrom":"2024-10-01"}]}]}
+            """);
+        var options = Settings(path);
+        using var http = new FeedHttpClient(new HttpClient(), options, TimeProvider.System);
+        var result = await new EndOfLifeFeed(http, options, TimeProvider.System).QueryAsync(
+            [new("lts", "Jenkins", "2.568.3"), new("weekly", "Jenkins", "2.569")], null);
+
+        var finding = Assert.Single(result.Findings);
+        Assert.Equal("lts", finding.AppId);
+        Assert.Equal(FindingSeverity.High, finding.Severity);
+    }
+
+    [Fact]
     public async Task OsvBatchesDistinctCoordinatesAndResolvesCveSeverityAndAffectedRangeFix()
     {
         await _wireMock.StubAsync("POST", "/osv/querybatch", """{"results":[{"vulns":[{"id":"GHSA-test"}]},{}]}""");

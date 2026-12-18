@@ -50,7 +50,11 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
             foreach (var app in group)
             {
                 var installedVersion = ProductIdentity.VersionKey(app.InstalledVersion);
-                var cycle = cycles.FirstOrDefault(candidate => MatchesCycle(installedVersion, candidate.Text("name")!));
+                var cycle = cycles.Select(candidate => (Cycle: candidate,
+                        Specificity: CycleSpecificity(installedVersion, candidate.Text("name")!)))
+                    .Where(candidate => candidate.Specificity > 0)
+                    .OrderByDescending(candidate => candidate.Specificity)
+                    .FirstOrDefault().Cycle;
                 if (cycle.ValueKind == JsonValueKind.Undefined)
                     continue;
                 var eol = cycle.Date("eolFrom")?.UtcDateTime.Date;
@@ -76,12 +80,13 @@ public sealed class EndOfLifeFeed(FeedHttpClient http, IOptions<ThreatInventoryO
         _ => true
     };
 
-    private static bool MatchesCycle(string version, string cycle)
+    private static int CycleSpecificity(string version, string cycle)
     {
         var name = cycle.EndsWith("esr", StringComparison.OrdinalIgnoreCase) ? cycle[..^3].TrimEnd('-') : cycle;
-        return version.StartsWith(name, StringComparison.OrdinalIgnoreCase)
+        return name.Length > 0 && version.StartsWith(name, StringComparison.OrdinalIgnoreCase)
             && (version.Length == name.Length || version[name.Length] is '.' or '-' ||
-                version.AsSpan(name.Length).StartsWith("esr", StringComparison.OrdinalIgnoreCase));
+                version.AsSpan(name.Length).StartsWith("esr", StringComparison.OrdinalIgnoreCase))
+            ? name.Length : 0;
     }
 
     private static string? LatestVersion(JsonElement cycle) =>
