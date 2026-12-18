@@ -14,6 +14,60 @@ namespace ThreatInventory.E2ETests;
 public sealed class CliControlE2ETests
 {
     [Fact]
+    public async Task WorkerKeepsScanningWhenControlSocketCannotStart()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var directory = Directory.CreateTempSubdirectory("threatinv-");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var token = timeout.Token;
+        try
+        {
+            var socketPath = Path.Combine(directory.FullName, "control.sock");
+            await File.WriteAllTextAsync(socketPath, "existing file", token);
+            var info = StartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet");
+            info.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ThreatInventory.Worker.dll"));
+            info.Environment["ThreatInventory__DataDirectory"] = directory.FullName;
+            info.Environment["ThreatInventory__ControlPipe__UnixSocketPath"] = socketPath;
+            info.Environment["ThreatInventory__Schedule__IntelInterval"] = "00:00:00.250";
+            foreach (var feed in new[] { "MozillaUrl", "ChromeUrl", "EndOfLifeUrl", "OsvBaseUrl", "KevUrl" })
+                info.Environment["ThreatInventory__Intelligence__" + feed] = "http://127.0.0.1:1/";
+
+            using var worker = Process.Start(info) ?? throw new InvalidOperationException("Could not start worker.");
+            try
+            {
+                var logged = false;
+                while (await worker.StandardOutput.ReadLineAsync(token) is { } line)
+                {
+                    logged = line.Contains("Local admin control could not start; continuing without the control endpoint.",
+                        StringComparison.Ordinal);
+                    if (logged)
+                        break;
+                }
+                Assert.True(logged, "The worker did not report the unavailable endpoint.");
+
+                var store = new JsonStateStore(Path.Combine(directory.FullName, "state.json"), new FilePermissionEnforcer());
+                await store.SaveAsync(new ThreatInventoryState { Apps = [new("app", "CLI Fixture", "1.2")] }, token);
+                while (!worker.HasExited && (await store.LoadAsync(token)).LastIntelScanUtc is null)
+                    await Task.Delay(50, token);
+                Assert.False(worker.HasExited, "The worker exited instead of continuing intelligence scans.");
+                Assert.Equal("existing file", await File.ReadAllTextAsync(socketPath, token));
+            }
+            finally
+            {
+                if (!worker.HasExited)
+                    worker.Kill(entireProcessTree: true);
+                await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task BuiltCliManagesTheWorkerOverLocalControl()
     {
         var directory = Directory.CreateTempSubdirectory("threatinv-");

@@ -81,6 +81,8 @@ add `--json` for scriptable output. Errors return a nonzero exit code.
 
 The control API is separate from MCP and does not listen on TCP. Full inventory
 and filesystem paths are only available on the admin channel.
+If the control endpoint cannot start, the worker logs the error and continues
+scheduled scans. Resolve the endpoint issue and restart the worker to restore CLI access.
 
 - **Windows:** Run the CLI in an elevated terminal. The local named pipe is
   `ThreatInventory` by default and grants access to Administrators, LocalSystem
