@@ -30,6 +30,7 @@ $logRoot = Join-Path $storageRoot 'Logs'
 $workerExe = Join-Path $workerRoot 'ThreatInventory.Worker.exe'
 $imagePath = '"' + $workerExe + '"'
 $configPath = Join-Path $workerRoot 'appsettings.json'
+$installMarker = Join-Path $installRoot '.threatinventory-install'
 $accountVariable = 'ThreatInventory__ServiceAccount'
 $administrators = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $system = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
@@ -68,19 +69,19 @@ function Get-PrivateAcl {
     return $acl
 }
 
-function Assert-TrustedDirectory {
-    param([IO.DirectoryInfo] $Directory)
-    Assert-PlainItem $Directory
-    $acl = Get-Acl -LiteralPath $Directory.FullName
+function Assert-TrustedItem {
+    param([IO.FileSystemInfo] $Item)
+    Assert-PlainItem $Item
+    $acl = Get-Acl -LiteralPath $Item.FullName
     $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
     $trusted = @($administrators, $system, $serviceSid)
     if ($owner -notin $trusted) {
-        throw "Refusing to use a directory with an unexpected owner: $($Directory.FullName)"
+        throw "Refusing to use a path with an unexpected owner: $($Item.FullName)"
     }
     $unsafe = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) |
         Where-Object { $_.IdentityReference -notin $trusted -and $_.AccessControlType -eq 'Allow' })
     if ($unsafe.Count -ne 0) {
-        throw "Refusing to use a directory with unexpected access grants: $($Directory.FullName)"
+        throw "Refusing to use a path with unexpected access grants: $($Item.FullName)"
     }
 }
 
@@ -99,17 +100,17 @@ function Initialize-PrivateDirectory {
         }
         $directory.Refresh()
     }
-    Assert-TrustedDirectory $directory
+    Assert-TrustedItem $directory
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 
 function Get-PublishItem {
-    param([IO.DirectoryInfo] $Directory)
+    param([IO.DirectoryInfo] $Directory, [switch] $RequireTrustedItems)
     Assert-PlainItem $Directory
     foreach ($item in Get-ChildItem -LiteralPath $Directory.FullName -Force) {
-        Assert-PlainItem $item
+        if ($RequireTrustedItems) { Assert-TrustedItem $item } else { Assert-PlainItem $item }
         $item
-        if ($item.PSIsContainer) { Get-PublishItem $item }
+        if ($item.PSIsContainer) { Get-PublishItem $item -RequireTrustedItems:$RequireTrustedItems }
     }
 }
 
@@ -181,14 +182,26 @@ if ($existing -and $existing.PathName -ine $imagePath) {
 
 if ($Uninstall) {
     if (-not $PSCmdlet.ShouldProcess($serviceName, 'Uninstall Windows service and remove published files')) { return }
+    $removeInstallRoot = $false
+    if (Test-Path -LiteralPath $installRoot) {
+        try {
+            $serviceSid = [Security.Principal.NTAccount]::new($account).Translate([Security.Principal.SecurityIdentifier])
+            $directory = Get-Item -LiteralPath $installRoot -Force
+            Assert-TrustedItem $directory
+            if (-not (Test-Path -LiteralPath $installMarker -PathType Leaf)) {
+                throw 'The installer ownership marker is missing.'
+            }
+            Get-PublishItem $directory -RequireTrustedItems | Out-Null
+            $removeInstallRoot = $true
+        } catch {
+            Write-Warning "Leaving $installRoot in place because installer ownership could not be verified: $_"
+        }
+    }
     if ($existing) {
         Stop-InstalledService -Name $serviceName -Confirm:$false
         Invoke-ServiceControl -Arguments @('delete', $serviceName)
     }
-    if (Test-Path -LiteralPath $installRoot) {
-        $directory = Get-Item -LiteralPath $installRoot -Force
-        Assert-PlainItem $directory
-        Get-PublishItem $directory | Out-Null
+    if ($removeInstallRoot) {
         Remove-Item -LiteralPath $installRoot -Recurse -Force
     }
     if ([Environment]::GetEnvironmentVariable($accountVariable, 'Machine') -eq $account) {
@@ -197,7 +210,7 @@ if ($Uninstall) {
     if ([Environment]::GetEnvironmentVariable($accountVariable, 'Process') -eq $account) {
         [Environment]::SetEnvironmentVariable($accountVariable, $null, 'Process')
     }
-    Write-Output "Removed service and binaries. Private data remains at $storageRoot."
+    Write-Output "Uninstall finished. Private data remains at $storageRoot."
     return
 }
 
@@ -238,7 +251,12 @@ try {
     }
     $serviceSid = [Security.Principal.NTAccount]::new($account).Translate([Security.Principal.SecurityIdentifier])
 
+    $newInstallRoot = -not (Test-Path -LiteralPath $installRoot)
     Initialize-PrivateDirectory -Path $installRoot -ServiceRights ReadAndExecute
+    if ($newInstallRoot) {
+        New-Item -Path $installMarker -ItemType File | Out-Null
+        Set-Acl -LiteralPath $installMarker -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
+    }
     Initialize-PrivateDirectory -Path $workerRoot -ServiceRights ReadAndExecute
     Initialize-PrivateDirectory -Path $cliRoot -ServiceRights ReadAndExecute
     Initialize-PrivateDirectory -Path $storageRoot -ServiceRights ReadAndExecute

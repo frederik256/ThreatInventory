@@ -290,8 +290,10 @@ non-secret settings and private data. To remove the service and published files:
 .\scripts\windows\Install-ThreatInventory.ps1 -Uninstall
 ```
 
-Uninstall retains private ProgramData, including DPAPI secrets, but removes the
-Program Files configuration. Back up non-secret settings first if needed.
+Uninstall retains private ProgramData, including DPAPI secrets. It removes the
+Program Files configuration and binaries only if the installer created that
+directory and can verify ownership and ACLs. Otherwise it warns and leaves the
+directory in place. Back up non-secret settings first if needed.
 
 ## Build and test locally
 
