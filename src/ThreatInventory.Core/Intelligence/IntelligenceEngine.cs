@@ -105,11 +105,17 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
 
         run?.StartPhase(2, 1);
         var now = clock.GetUtcNow();
+        var previous = original.Apps.ToDictionary(app => app.Id, StringComparer.Ordinal);
+        string? AffectedVersion(InstalledApp evaluated) =>
+            ProductIdentity.VersionKey(evaluated.InstalledVersion) ==
+            ProductIdentity.VersionKey(previous[evaluated.Id].InstalledVersion) ? null : evaluated.InstalledVersion;
+
         var matches = results.SelectMany(result => result.Findings).Where(finding => groups.ContainsKey(finding.AppId))
             .SelectMany(finding => groups[finding.AppId].Select(app => finding with
             {
                 AppId = app.Id,
-                Id = FeedData.FindingKey(app.Id, finding.Type, finding.VulnerabilityId)
+                Id = FeedData.FindingKey(app.Id, finding.Type, finding.VulnerabilityId),
+                AffectedVersion = AffectedVersion(app)
             }));
         var releases = results.SelectMany(result => result.Releases)
             .SelectMany(release => release.AppId is null
@@ -118,11 +124,10 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
                     (release, AppId: (string?)app.Id, Version: (string?)ProductIdentity.VersionKey(app.InstalledVersion))))
             .GroupBy(entry => (entry.release.Product, entry.AppId, entry.Version))
             .ToDictionary(group => group.Key, group => group.Select(entry => entry.release).Aggregate(PreferRelease));
-        var previous = original.Apps.ToDictionary(app => app.Id, StringComparer.Ordinal);
         var kev = new HashSet<string>(results.SelectMany(result => result.KnownExploitedCves),
             StringComparer.OrdinalIgnoreCase);
         await store.UpdateAsync(current => Reconcile(current, now, previous, kev,
-            matches.Concat(evaluations.Select(app => Outdated(app, releases)).OfType<Finding>()), cache,
+            matches.Concat(evaluations.Select(app => Outdated(app, releases, AffectedVersion(app))).OfType<Finding>()), cache,
             completed, incompleteApps, releaseFeeds == completedReleaseFeeds, releaseFeeds > 0), cancellationToken).ConfigureAwait(false);
         run?.CompletePhase(2);
 
@@ -155,6 +160,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
     {
         var evaluated = current.Apps.Where(app => previous.TryGetValue(app.Id, out var scanned) &&
                 ProductIdentity.RawKey(app) == ProductIdentity.RawKey(scanned) &&
+                ProductIdentity.VersionKey(app.InstalledVersion) == ProductIdentity.VersionKey(scanned.InstalledVersion) &&
                 FuzzyProductMatcher.Publisher(app.Vendor) == FuzzyProductMatcher.Publisher(scanned.Vendor) &&
                 FuzzyProductMatcher.Publisher(app.Signer) == FuzzyProductMatcher.Publisher(scanned.Signer) &&
                 ProductIdentity.Versions(app).Select(ProductIdentity.VersionKey).ToHashSet(StringComparer.Ordinal)
@@ -220,7 +226,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
     }
 
     private static Finding? Outdated(InstalledApp app,
-        IReadOnlyDictionary<(string Product, string? AppId, string? Version), ProductRelease> releases)
+        IReadOnlyDictionary<(string Product, string? AppId, string? Version), ProductRelease> releases, string? affectedVersion)
     {
         var product = ProductIdentity.Key(app);
         var release = releases.GetValueOrDefault((product, app.Id, ProductIdentity.VersionKey(app.InstalledVersion))) ??
@@ -229,6 +235,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             return null;
         return new(FeedData.FindingKey(app.Id, FindingType.Outdated), app.Id, FindingType.Outdated, FindingSeverity.Low)
         {
+            AffectedVersion = affectedVersion,
             RecommendedVersion = release.Version,
             AdvisoryUrl = release.AdvisoryUrl,
             Freshness = release.Freshness

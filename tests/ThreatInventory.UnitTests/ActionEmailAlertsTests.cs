@@ -54,6 +54,19 @@ public sealed class ActionEmailAlertsTests : IDisposable
     }
 
     [Fact]
+    public async Task SendsTheAffectedBinaryVersionInsteadOfTheAppVersion()
+    {
+        var store = GetStore();
+        var finding = new Finding("finding", App.Id, FindingType.Vulnerability, FindingSeverity.High)
+            { AffectedVersion = "0.9" };
+        await store.SaveAsync(new() { Apps = [App], Findings = [finding] });
+
+        await CreateProcessor(store).ProcessAsync();
+
+        Assert.Equal("0.9", Assert.Single(Assert.Single(_notifier.Messages)).InstalledVersion);
+    }
+
+    [Fact]
     public async Task AlertsOnThresholdCrossingEscalationAndKevOnlyOnceEach()
     {
         var store = GetStore();

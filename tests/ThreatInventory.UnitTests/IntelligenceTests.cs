@@ -116,6 +116,10 @@ public sealed class IntelligenceTests
         Assert.Equal("3.0", Assert.Single(store.State.Findings, finding => finding.Type == FindingType.Outdated)
             .RecommendedVersion);
         Assert.Single(store.State.Findings, finding => finding.Type == FindingType.Vulnerability);
+        Assert.All(store.State.Findings, finding => Assert.Equal("1.0", finding.AffectedVersion));
+        Assert.All(ActionableUpdateProjection.List(store.State), update => Assert.Equal("1.0", update.InstalledVersion));
+        Assert.All(store.State.Findings, finding =>
+            Assert.Equal("1.0", ActionableUpdateProjection.GetDetails(store.State, finding.Id)!.InstalledVersion));
     }
 
     [Fact]
