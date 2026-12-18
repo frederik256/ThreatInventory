@@ -204,6 +204,13 @@ public sealed class CliControlE2ETests
                 Assert.Equal("completed", completed.GetProperty("state").GetString());
                 Assert.All(completed.GetProperty("phases").EnumerateArray(), phase =>
                     Assert.Contains(phase.GetProperty("state").GetString(), new[] { "completed", "skipped" }));
+                if (OperatingSystem.IsLinux())
+                {
+                    var partial = await RunCliAsync(null, "scan");
+                    Assert.Equal(0, partial.ExitCode);
+                    Assert.Contains("Intelligence: completed", partial.Output);
+                    Assert.Contains("Discovery: not queued — Discovery is not available on this platform.", partial.Output);
+                }
                 var detached = await RunJsonAsync("scan", "--target", "intel", "--no-wait");
                 Assert.True(detached.GetProperty("intelQueued").GetBoolean());
                 Assert.False(detached.TryGetProperty("scans", out _));

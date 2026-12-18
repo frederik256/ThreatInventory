@@ -64,16 +64,21 @@ internal static class LiveScanOutput
 
         var request = new ControlRequest("scan.progress") { ScanIds = ids };
         var animate = !asJson && IsInteractive(console);
+        var rejections = new[] { (Target: "discovery", Property: "discoveryRejectionReason"),
+            (Target: "intel", Property: "intelRejectionReason") }
+            .Where(item => acceptance.TryGetProperty(item.Property, out var reason) && reason.ValueKind == JsonValueKind.String)
+            .Select(item => new Text($"{ControlOutput.Target(item.Target)}: not queued — " +
+                ControlOutput.Safe(acceptance.GetProperty(item.Property).GetString()!))).ToArray();
         var runs = await PollAsync();
         if (animate)
         {
             var frame = 0;
-            await console.Live(ScanPanel(runs, frame)).StartAsync(async context =>
+            await console.Live(ScanPanel(runs, rejections, frame)).StartAsync(async context =>
             {
                 context.Refresh();
                 await UntilDoneAsync(() =>
                 {
-                    context.UpdateTarget(ScanPanel(runs, ++frame));
+                    context.UpdateTarget(ScanPanel(runs, rejections, ++frame));
                     context.Refresh();
                 });
             });
@@ -82,7 +87,7 @@ internal static class LiveScanOutput
         {
             await UntilDoneAsync();
             if (!asJson)
-                console.Write(ScanPanel(runs));
+                console.Write(ScanPanel(runs, rejections));
         }
 
         var failed = runs.Any(run => run.State != "completed");
@@ -116,9 +121,9 @@ internal static class LiveScanOutput
         }
     }
 
-    private static Panel ScanPanel(ScanProgressSnapshot[] runs, int? frame = null)
+    private static Panel ScanPanel(ScanProgressSnapshot[] runs, Text[] rejections, int? frame = null)
     {
-        var sections = new List<IRenderable>();
+        var sections = new List<IRenderable>(rejections);
         foreach (var run in runs)
         {
             sections.Add(new Text($"{ControlOutput.Target(run.Target)}: {ControlOutput.Safe(run.State)} · {ControlOutput.Elapsed(run)}"));

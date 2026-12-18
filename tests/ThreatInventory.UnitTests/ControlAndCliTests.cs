@@ -133,6 +133,8 @@ public sealed class ControlAndCliTests
         Assert.True(response.Ok);
         Assert.False(data.GetProperty("discoveryQueued").GetBoolean());
         Assert.True(data.GetProperty("intelQueued").GetBoolean());
+        Assert.Equal("Discovery is not available on this platform.", data.GetProperty("discoveryRejectionReason").GetString());
+        Assert.Equal(JsonValueKind.Null, data.GetProperty("intelRejectionReason").ValueKind);
         Assert.False((await fixture.Handler.HandleAsync(new("scan") { Target = "discovery" })).Ok);
         Assert.False((await fixture.Handler.HandleAsync(new("scan") { Target = "bad" })).Ok);
         fixture.Intelligence.Accept = false;

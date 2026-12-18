@@ -130,6 +130,8 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
 
     private ControlResult Scan(string? target)
     {
+        const string unavailable = "Discovery is not available on this platform.";
+        const string busyOrCooldown = "A scan is already running or on cooldown.";
         target ??= "all";
         if (target is not ("discovery" or "intel" or "all"))
             return ControlResult.Failure("Scan target must be discovery, intel, or all.");
@@ -141,12 +143,16 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
         var intelQueued = intelRequested && intelligence.TryTrigger(out intelScanId);
         if (!discoveryQueued && !intelQueued)
             return ControlResult.Failure(target == "discovery" && !discovery.IsAvailable
-                ? "Discovery is not available on this platform."
+                ? unavailable
                 : "No scan was queued. A scan is already running or on cooldown.");
         return ControlResult.Success(new
         {
             Target = target, DiscoveryQueued = discoveryQueued, IntelQueued = intelQueued, DiscoveryScanId = discoveryScanId,
-            IntelScanId = intelScanId
+            IntelScanId = intelScanId,
+            DiscoveryRejectionReason = discoveryRequested && !discoveryQueued
+                ? discovery.IsAvailable ? busyOrCooldown : unavailable
+                : null,
+            IntelRejectionReason = intelRequested && !intelQueued ? busyOrCooldown : null
         });
     }
 
