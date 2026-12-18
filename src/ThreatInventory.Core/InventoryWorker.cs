@@ -4,8 +4,13 @@ using ThreatInventory.Core.Abstractions;
 
 namespace ThreatInventory.Core;
 
+public interface IDiscoveryScanTrigger
+{
+    bool TryQueueDiscovery();
+}
+
 public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCoordinator? discovery = null,
-    IInstallWatcher? watcher = null, TimeProvider? clock = null) : BackgroundService
+    IInstallWatcher? watcher = null, TimeProvider? clock = null) : BackgroundService, IDiscoveryScanTrigger
 {
     private static readonly TimeSpan MaxScheduleDelay = TimeSpan.FromDays(30);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;

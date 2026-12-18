@@ -2,7 +2,8 @@
 
 ThreatInventory is a C# worker service targeting .NET 10 LTS. It discovers installed
 software and portable binaries on Windows, evaluates the local inventory for
-vulnerabilities and end-of-life software, and sends actionable SMTP alerts when configured.
+vulnerabilities and end-of-life software, sends actionable SMTP alerts when configured,
+and exposes actionable updates over a read-only MCP interface.
 
 ## Layout
 
@@ -18,9 +19,9 @@ vulnerabilities and end-of-life software, and sends actionable SMTP alerts when 
 - `tests/ThreatInventory.IntegrationTests`: xUnit tests with
   [Testcontainers for .NET](https://dotnet.testcontainers.org/). Tests use nginx
   for an HTTP smoke test, WireMock for intelligence feeds, and Mailpit for SMTP
-  delivery. None is an application dependency.
-- `tests/ThreatInventory.E2ETests`: starts the built worker as a separate
-  process and exercises the CLI without Docker.
+  delivery. MCP integration tests use real loopback Kestrel without containers.
+- `tests/ThreatInventory.E2ETests`: xUnit tests that launch the built worker as a
+  separate process and exercise both the CLI and MCP with the official C# client.
 
 ## Core configuration and storage
 
@@ -33,7 +34,7 @@ and filesystem changes trigger debounced, incremental discovery between full sca
 If filesystem notifications overflow, the worker rescans the configured roots.
 The intelligence scheduler evaluates the inventory already in local state. On a
 fresh installation, discovery must populate inventory before intelligence can
-evaluate it. Linux discovery and the MCP endpoint are not yet implemented.
+evaluate it. Linux discovery is not yet implemented.
 
 On Windows, set `Discovery:ScanRoots` to a list of fully qualified directories,
 including roots on different drives if needed. The system Windows directory is
@@ -182,8 +183,66 @@ Bulk GET payloads and their HTTP validators are persisted in state for condition
 requests. The `Intelligence` section configures endpoints (`MozillaUrl`,
 `ChromeUrl`, `EndOfLifeUrl`, `OsvBaseUrl`, `KevUrl`), `RequestTimeout`
 (20 seconds), `MaxResponseBytes` (8 MiB per response), and
-`EndOfLifeWarningDays` (90). Runs are single-flight; the internal trigger uses
-`Schedule:TriggerCooldown` and is not remotely exposed in this phase.
+`EndOfLifeWarningDays` (90). Runs are single-flight, and on-demand scan
+requests are subject to `Schedule:TriggerCooldown` (default: five minutes).
+
+## Read-only MCP over Streamable HTTP
+
+The worker serves MCP at `http://127.0.0.1:8765/mcp` by default. It uses
+stateless Streamable HTTP only (no stdio or legacy SSE endpoint). Configure
+`ThreatInventory:Mcp` to use a different loopback address or port. The defaults
+are `ListenAddress=127.0.0.1`, `Port=8765`, `MaxConcurrentConnections=16`,
+`MaxRequestBodyBytes=65536`, and `RequestsPerMinutePerToken=30`. Request
+headers are capped at 8 KiB and 32 headers. Idle keep-alive connections and
+incomplete headers time out after five seconds; request bodies must sustain
+1 KiB/s after a three-second grace period. Clients sending a browser
+`Origin` header are rejected. Standard ASP.NET Core URL settings do not
+change the listener.
+
+Generate a high-entropy token (for example, 32 random bytes encoded as 64 hex
+characters). Run `threatinv secret set --mcp-bearer-token` as an administrator
+to save it in the protected store without changing the existing SMTP password.
+The CLI rejects tokens outside 32–512 characters or containing anything other
+than ASCII letters, digits, and `-_.~+/=`.
+For systemd `LoadCredential`, use `mcpBearerToken` at the
+credential source. The worker reads the protected token at startup; restart
+after provisioning or rotation. A missing or invalid token leaves MCP off.
+If the listener cannot bind, monitoring and alerts continue without MCP.
+Supply `Authorization: Bearer <token>` on every MCP request.
+Never put the token in the URL, application configuration, or logs.
+
+For a local client, use the loopback URL. For a cloud client, configure a
+[NetBird Reverse Proxy](https://docs.netbird.io/manage/reverse-proxy) with
+the loopback MCP listener as its upstream. Point the client at the HTTPS
+proxy URL ending in `/mcp` and configure its bearer credential separately.
+Leave Kestrel on loopback, keep inbound firewall ports closed, and verify
+that the proxy forwards the authorization header without logging it. The
+client or its connector must support custom bearer headers; if its setup
+only offers OAuth or cannot send headers, use a compatible client or keep
+access local rather than removing authentication.
+
+| Tool | Purpose |
+| --- | --- |
+| `list_updates` | List actionable findings; optionally filter by `type` (`Vulnerability`, `EndOfLife`, `Outdated`, or `KEV`) and `minimumSeverity` (`Low` through `Critical`). Use `offset` and `limit` (1–100) to page. |
+| `get_update_details` | Use the opaque `findingId` from the list to retrieve one actionable finding and its public feed freshness. |
+| `trigger_scan` | Request an `intelligence` or `discovery` refresh by `kind` (default: intelligence). Returns acceptance immediately, not scan results; requests coalesce and cannot bypass cooldown or single-flight protection. Discovery requires platform support. |
+| `snooze_finding` | Acknowledge one actionable finding using its `findingId`, an ISO 8601 `untilUtc` timestamp in the next 30 days, and a `reason` of 1–256 characters. An omitted UTC offset means UTC. Snoozes are saved locally; reasons are not returned. |
+
+MCP never exposes full inventory, installation paths, registry keys, or host
+identity. Output is limited to update identifiers, safe product and version
+labels, severity, CVE/KEV and EOL information, public advisory links, and
+public feed freshness. There are no installation, remediation or arbitrary
+command tools; requesting scans and acknowledging findings do not modify
+installed software.
+
+## Deployment runtime
+
+Framework-dependent worker deployments on Windows and Linux require the
+[ASP.NET Core Runtime 10.0](https://dotnet.microsoft.com/download/dotnet/10.0).
+The plain .NET Runtime alone does not include `Microsoft.AspNetCore.App`,
+which the worker needs even when MCP is not configured. Verify that
+`dotnet --list-runtimes` lists both `Microsoft.NETCore.App 10.0.x` and
+`Microsoft.AspNetCore.App 10.0.x` for the worker's architecture.
 
 ## Build and test locally
 

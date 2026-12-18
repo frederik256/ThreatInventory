@@ -29,7 +29,7 @@ public sealed class ControlPipeServer(IOptions<ThreatInventoryOptions> options, 
                 throw new PlatformNotSupportedException("Local control is supported on Windows and Linux.");
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or SocketException or UnauthorizedAccessException)
         {
             logger.LogError(ex, "Local admin control could not start; continuing without the control endpoint.");
         }

@@ -11,5 +11,6 @@
     <ProjectReference Include="../../src/ThreatInventory.Core/ThreatInventory.Core.csproj" />
     <ProjectReference Include="../../src/ThreatInventory.Cli/ThreatInventory.Cli.csproj" />
     <ProjectReference Include="../../src/ThreatInventory.Platform.Windows/ThreatInventory.Platform.Windows.csproj" />
+    <ProjectReference Include="../../src/ThreatInventory.Worker/ThreatInventory.Worker.csproj" />
   </ItemGroup>
 </Project>

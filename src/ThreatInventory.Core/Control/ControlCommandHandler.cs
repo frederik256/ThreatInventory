@@ -184,9 +184,11 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
     private async Task<ControlResult> SetSecretsAsync(ControlRequest request, CancellationToken token)
     {
         if (request.SmtpPassword is null && request.McpBearerToken is null ||
-            request.SmtpPassword is not null && string.IsNullOrWhiteSpace(request.SmtpPassword) ||
-            request.McpBearerToken is not null && string.IsNullOrWhiteSpace(request.McpBearerToken))
+            request.SmtpPassword is not null && string.IsNullOrWhiteSpace(request.SmtpPassword))
             return ControlResult.Failure("Supply at least one non-empty secret.");
+
+        if (request.McpBearerToken is { } bearerToken && !McpBearerTokenFormat.IsValid(bearerToken))
+            return ControlResult.Failure("The MCP bearer token must be 32–512 characters using only ASCII letters, digits, or -_.~+/=.");
 
         await _secretUpdates.WaitAsync(token);
         try
