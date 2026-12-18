@@ -17,7 +17,10 @@ internal static partial class FuzzyProductMatcher
         "beta", "canary", "developer", "esr", "lts", "nightly", "preview"
     };
 
-    internal static string Name(string value) => ProductIdentity.CanonicalName(PlatformSuffix().Replace(value.Trim(), ""));
+    private const int MaxPlatformSuffixInputLength = 512;
+
+    internal static string Name(string value) => ProductIdentity.CanonicalName(value.Length <= MaxPlatformSuffixInputLength
+        ? PlatformSuffix().Replace(value.Trim(), "") : value);
 
     internal static bool IsGeneric(string name) =>
         name.Length <= 3 || Tokens(name).All(token => Generic.Contains(token) || token.All(char.IsAsciiDigit));

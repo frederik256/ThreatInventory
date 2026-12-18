@@ -14,6 +14,17 @@ namespace ThreatInventory.UnitTests;
 
 public sealed class ProductCatalogTests
 {
+    [Fact]
+    public void LongProductNamesBypassPlatformSuffixBacktracking()
+    {
+        var input = "Example" + new string('-', 100_000) + string.Concat(Enumerable.Repeat("x64-", 10_000)) + "(x64)!";
+        var normalized = FuzzyProductMatcher.Name(input);
+
+        Assert.StartsWith("example-x64-", normalized);
+        Assert.EndsWith("-x64", normalized);
+        Assert.Equal("example", FuzzyProductMatcher.Name("Example (x64)"));
+    }
+
     [Theory]
     [InlineData("Contoso Archive Sync Utility (arm64 en-US)", null, null, "archive-sync")]
     [InlineData("Utility Archive Contoso Sync x64", null, null, "archive-sync")]
