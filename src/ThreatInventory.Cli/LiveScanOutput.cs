@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
 using Spectre.Console;
 using Spectre.Console.Rendering;
 using ThreatInventory.Core.Control;
@@ -22,12 +23,28 @@ internal static class LiveScanOutput
     {
         if (asJson || !IsInteractive(console))
         {
+            using var redirected = OperatingSystem.IsLinux() && Console.IsOutputRedirected ? OpenRedirectedOutput() : null;
+            var writer = redirected ?? Console.Out;
+            var plainConsole = redirected is null || asJson ? console : AnsiConsole.Create(new AnsiConsoleSettings
+            {
+                Ansi = AnsiSupport.No,
+                Interactive = InteractionSupport.No,
+                Out = new AnsiConsoleOutput(redirected)
+            });
             while (true)
             {
-                if (asJson)
-                    Console.WriteLine(data.GetRawText());
-                else
-                    ControlOutput.Write(console, "status", data);
+                try
+                {
+                    if (asJson)
+                        writer.WriteLine(data.GetRawText());
+                    else
+                        ControlOutput.Write(plainConsole, "status", data);
+                    redirected?.Flush();
+                }
+                catch (IOException) when (redirected is not null)
+                {
+                    return;
+                }
                 await Task.Delay(PollInterval, token);
                 data = await DataAsync(client, new("status"), token);
             }
@@ -51,6 +68,13 @@ internal static class LiveScanOutput
 
         Panel WatchPanel() => new Panel(new Rows(new Text($"{frames[frame % frames.Count]} Refreshing · Ctrl+C to stop"),
             ControlOutput.Status(data))).Header("ThreatInventory status");
+    }
+
+    private static StreamWriter OpenRedirectedOutput()
+    {
+        // The Unix console stream suppresses EPIPE; write directly to stdout so a closed reader stops the watch.
+        var stdout = new SafeFileHandle(new IntPtr(1), ownsHandle: false);
+        return new StreamWriter(new FileStream(stdout, FileAccess.Write, bufferSize: 1), Console.OutputEncoding);
     }
 
     internal static async Task<int> WaitAsync(IAnsiConsole console, ControlPipeClient client, JsonElement acceptance,

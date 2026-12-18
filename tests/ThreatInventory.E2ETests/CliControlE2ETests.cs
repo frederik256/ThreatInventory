@@ -224,6 +224,11 @@ public sealed class CliControlE2ETests
                 }
                 if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/script"))
                     await AssertPlainWatchOnDumbTerminalAsync(socketPath, token);
+                if (OperatingSystem.IsLinux())
+                {
+                    await AssertWatchStopsWhenOutputClosesAsync("status", "--watch");
+                    await AssertWatchStopsWhenOutputClosesAsync("status", "--watch", "--json");
+                }
                 var inventory = await RunCliAsync(null, "inventory", "--name", "fixture", "--vendor", "test", "--path", directory.FullName);
                 Assert.Contains("Application", inventory.Output);
                 Assert.Contains("CLI Fixture", inventory.Output);
@@ -305,6 +310,23 @@ public sealed class CliControlE2ETests
             var result = await RunCliAsync(null, [.. args, "--json"]);
             Assert.True(result.ExitCode == 0, result.Output + result.Error);
             return JsonSerializer.Deserialize<JsonElement>(result.Output);
+        }
+
+        async Task AssertWatchStopsWhenOutputClosesAsync(params string[] args)
+        {
+            using var watch = StartCli(args);
+            try
+            {
+                Assert.NotNull(await watch.StandardOutput.ReadLineAsync(token));
+                watch.StandardOutput.Dispose();
+                await watch.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(5), token);
+                Assert.Equal(0, watch.ExitCode);
+            }
+            finally
+            {
+                if (!watch.HasExited)
+                    watch.Kill(entireProcessTree: true);
+            }
         }
 
         async Task<(int ExitCode, string Output, string Error)> RunCliAsync(string? stdin, params string[] args)
