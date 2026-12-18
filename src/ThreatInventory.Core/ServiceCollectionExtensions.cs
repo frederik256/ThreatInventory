@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Alerts;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Secrets;
 using ThreatInventory.Core.State;
@@ -54,6 +55,9 @@ public static class ServiceCollectionExtensions
         });
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.TryAddSingleton<DiscoveryCoordinator>();
+
+        services.TryAddSingleton<IEmailNotifier, MailKitEmailNotifier>();
+        services.TryAddSingleton<ActionEmailAlerts>();
 
         return services;
     }

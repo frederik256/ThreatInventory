@@ -88,40 +88,44 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             (full || sources.Contains(source)) && result.Apps is null))
             logger.LogDebug("Discovery source {Source} was unavailable; retained its previous evidence.", result.Source);
 
-        var state = await stateStore.LoadAsync(token);
-        var completed = clock.GetUtcNow();
-        if (removed.Length > 0)
-            state = StateReconciler.ReconcileRemovals(state, removed, completed);
-
         var discovered = registered.SelectMany(result => result.Apps ?? []).Concat(files?.Apps ?? []).ToArray();
-        var intact = state.Apps.SelectMany(app => app.Evidence
-            .Where(KeepEvidence)
-            .GroupBy(evidence => (evidence.Source, evidence.Location))
-            .Select(group =>
-            {
-                var version = group.OrderBy(evidence => evidence.IsFileVersion)
-                    .ThenByDescending(evidence => evidence.Version == app.InstalledVersion)
-                    .ThenBy(evidence => Version.TryParse(evidence.Version, out var parsed) ? parsed : null)
-                    .ThenBy(evidence => evidence.Version, StringComparer.Ordinal)
-                    .First();
-                return app with
-                {
-                    InstalledVersion = version.Version,
-                    InstallDirectory = group.Key.Source == DiscoverySource.FileSystem &&
-                        group.Key.Location is { } path ? Path.GetDirectoryName(path) : group.Key.Location,
-                    Evidence = group.ToArray()
-                };
-            }));
-        var apps = MergeApps(discovered.Concat(intact));
-        var reconciled = StateReconciler.ReconcileFullDiscovery(state, apps, completed);
-        if (!full)
+        await stateStore.UpdateAsync(Reconcile, token);
+
+        ThreatInventoryState Reconcile(ThreatInventoryState state)
         {
-            reconciled = reconciled with { LastDiscoveryScanUtc = state.LastDiscoveryScanUtc };
-            if (removed.Length == 0 && SameApps(state.Apps, reconciled.Apps) &&
-                state.Findings.SequenceEqual(reconciled.Findings) && state.Snoozes.SequenceEqual(reconciled.Snoozes))
-                return;
+            var completed = clock.GetUtcNow();
+            if (removed.Length > 0)
+                state = StateReconciler.ReconcileRemovals(state, removed, completed);
+
+            var intact = state.Apps.SelectMany(app => app.Evidence
+                .Where(KeepEvidence)
+                .GroupBy(evidence => (evidence.Source, evidence.Location))
+                .Select(group =>
+                {
+                    var version = group.OrderBy(evidence => evidence.IsFileVersion)
+                        .ThenByDescending(evidence => evidence.Version == app.InstalledVersion)
+                        .ThenBy(evidence => Version.TryParse(evidence.Version, out var parsed) ? parsed : null)
+                        .ThenBy(evidence => evidence.Version, StringComparer.Ordinal)
+                        .First();
+                    return app with
+                    {
+                        InstalledVersion = version.Version,
+                        InstallDirectory = group.Key.Source == DiscoverySource.FileSystem &&
+                            group.Key.Location is { } path ? Path.GetDirectoryName(path) : group.Key.Location,
+                        Evidence = group.ToArray()
+                    };
+                }));
+            var apps = MergeApps(discovered.Concat(intact));
+            var reconciled = StateReconciler.ReconcileFullDiscovery(state, apps, completed);
+            if (!full)
+            {
+                reconciled = reconciled with { LastDiscoveryScanUtc = state.LastDiscoveryScanUtc };
+                if (removed.Length == 0 && SameApps(state.Apps, reconciled.Apps) &&
+                    state.Findings.SequenceEqual(reconciled.Findings) && state.Snoozes.SequenceEqual(reconciled.Snoozes))
+                    return state;
+            }
+            return reconciled;
         }
-        await stateStore.SaveAsync(reconciled, token);
 
         bool KeepEvidence(VersionEvidence evidence)
         {

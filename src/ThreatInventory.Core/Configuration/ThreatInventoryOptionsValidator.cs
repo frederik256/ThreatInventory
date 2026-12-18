@@ -1,5 +1,6 @@
 using System.Net;
 using Microsoft.Extensions.Options;
+using MimeKit;
 using ThreatInventory.Core.Persistence;
 
 namespace ThreatInventory.Core.Configuration;
@@ -42,6 +43,18 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
             errors.Add("Mcp.ListenAddress must be localhost or a loopback IP address.");
         if (options.Mcp.Port is < 1 or > 65535 || options.Smtp.Port is < 1 or > 65535)
             errors.Add("MCP and SMTP ports must be between 1 and 65535.");
+        if (!Enum.IsDefined(options.Smtp.MinimumVulnerabilitySeverity))
+            errors.Add("Smtp.MinimumVulnerabilitySeverity must be a defined finding severity.");
+        if (!string.IsNullOrWhiteSpace(options.Smtp.Host))
+        {
+            if (!options.Smtp.UseTls)
+                errors.Add("Smtp.UseTls must be true when SMTP is configured.");
+            if (Uri.CheckHostName(options.Smtp.Host) == UriHostNameType.Unknown)
+                errors.Add("Smtp.Host must be a hostname or IP address.");
+            if (!IsMailbox(options.Smtp.From) || options.Smtp.To.Count is < 1 or > 25 ||
+                options.Smtp.To.Any(address => !IsMailbox(address)))
+                errors.Add("SMTP requires a valid From mailbox and 1 to 25 valid To mailboxes.");
+        }
         if (options.Mcp.MaxRequestBodyBytes <= 0 || options.Mcp.MaxConcurrentConnections <= 0 ||
             options.Mcp.RequestsPerMinutePerToken <= 0)
             errors.Add("MCP request body, connection and rate caps must be positive.");
@@ -50,4 +63,8 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
 
         return errors.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(errors);
     }
+
+    private static bool IsMailbox(string? address) => !string.IsNullOrWhiteSpace(address) &&
+        !address.Any(char.IsControl) && MailboxAddress.TryParse(address, out var mailbox) &&
+        mailbox.Address.Contains('@');
 }

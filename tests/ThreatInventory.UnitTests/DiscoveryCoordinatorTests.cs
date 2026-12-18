@@ -256,6 +256,8 @@ public sealed class DiscoveryCoordinatorTests
     {
         public ThreatInventoryState State { get; set; } = new();
         public Task<ThreatInventoryState> LoadAsync(CancellationToken cancellationToken = default) => Task.FromResult(State);
+        public Task UpdateAsync(Func<ThreatInventoryState, ThreatInventoryState> update,
+            CancellationToken cancellationToken = default) => SaveAsync(update(State), cancellationToken);
         public Task SaveAsync(ThreatInventoryState state, CancellationToken cancellationToken = default)
         {
             State = state;
