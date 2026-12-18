@@ -87,6 +87,27 @@ public sealed class ActionEmailAlertsTests : IDisposable
     }
 
     [Fact]
+    public async Task CombinesConflictingVulnerabilityEntriesBeforeSendingAndDeduplicating()
+    {
+        var store = GetStore();
+        var processor = CreateProcessor(store);
+        var finding = new Finding("finding", App.Id, FindingType.Vulnerability, FindingSeverity.Critical);
+        await store.SaveAsync(new()
+        {
+            Apps = [App],
+            Findings = [finding, finding with { Severity = FindingSeverity.Low, IsKnownExploited = true }]
+        });
+
+        await processor.ProcessAsync();
+        _clock.Advance(TimeSpan.FromHours(2));
+        await processor.ProcessAsync();
+
+        var alert = Assert.Single(Assert.Single(_notifier.Messages));
+        Assert.True(alert.IsKnownExploited);
+        Assert.Equal(FindingSeverity.Critical, alert.Severity);
+    }
+
+    [Fact]
     public async Task FailuresAreNotRecordedAndAreRetriedAfterCooldown()
     {
         var store = GetStore();

@@ -31,16 +31,22 @@ public sealed class ActionEmailAlerts(
             var now = clock.GetUtcNow();
             var snoozed = state.Snoozes.Where(snooze => snooze.UntilUtc > now)
                 .Select(snooze => snooze.FindingId).ToHashSet(StringComparer.Ordinal);
-            var candidates = state.Findings.Where(finding =>
+            var candidates = state.Findings
+                .Where(finding =>
                     finding.Status == FindingStatus.Active && !snoozed.Contains(finding.Id) &&
-                    RequiresAction(finding, smtp.MinimumVulnerabilitySeverity) &&
+                    apps.Contains(finding.AppId))
+                .GroupBy(finding => (finding.Id, finding.Type))
+                .SelectMany(group => group.Key.Type == FindingType.Vulnerability
+                    ? new[] { MergeVulnerability(group) }
+                    : (IEnumerable<Finding>)group)
+                .Where(finding => RequiresAction(finding, smtp.MinimumVulnerabilitySeverity) &&
                     (!receipts.TryGetValue(finding.Id, out var receipt) ||
                         IsEscalation(finding, receipt, smtp.MinimumVulnerabilitySeverity)))
                 .OrderByDescending(finding => finding.IsKnownExploited)
                 .ThenByDescending(finding => finding.Severity)
-                .SelectMany(finding => apps[finding.AppId].Take(1).Select(app => (Finding: finding, App: app)))
-                .DistinctBy(candidate => candidate.Finding.Id, StringComparer.Ordinal)
+                .DistinctBy(finding => finding.Id, StringComparer.Ordinal)
                 .Take(MaxUpdatesPerEmail)
+                .Select(finding => (Finding: finding, App: apps[finding.AppId].First()))
                 .ToArray();
 
             if (candidates.Length == 0)
@@ -72,6 +78,12 @@ public sealed class ActionEmailAlerts(
             _gate.Release();
         }
     }
+
+    private static Finding MergeVulnerability(IEnumerable<Finding> group) =>
+        group.MaxBy(finding => finding.Severity)! with
+        {
+            IsKnownExploited = group.Any(finding => finding.IsKnownExploited)
+        };
 
     private static bool RequiresAction(Finding finding, FindingSeverity minimumSeverity) => finding.Type switch
     {
