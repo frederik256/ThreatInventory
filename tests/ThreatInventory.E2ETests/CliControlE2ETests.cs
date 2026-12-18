@@ -1,0 +1,203 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Security.Principal;
+using System.Text.Json;
+using ThreatInventory.Core.Models;
+using ThreatInventory.Core.Secrets;
+using ThreatInventory.Core.State;
+using Xunit;
+
+namespace ThreatInventory.E2ETests;
+
+public sealed class CliControlE2ETests
+{
+    [Fact]
+    public async Task BuiltCliManagesTheWorkerOverLocalControl()
+    {
+        var directory = Directory.CreateTempSubdirectory("threatinv-");
+        var socketPath = Path.Combine(directory.FullName, "control.sock");
+        var pipeName = "ThreatInventoryTests-" + Guid.NewGuid().ToString("N");
+        var statePath = Path.Combine(directory.FullName, "state.json");
+        string? serviceAccount = OperatingSystem.IsWindows() ? GetWindowsAccount() : null;
+        var state = new JsonStateStore(statePath, new FilePermissionEnforcer(serviceAccount));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token = timeout.Token;
+        var seed = new ThreatInventoryState
+        {
+            Apps = [new("integration-app", "CLI Fixture", "1.2") { Vendor = "Test Vendor", InstallDirectory = directory.FullName }],
+            Findings = [new("test-finding", "integration-app", FindingType.Vulnerability, FindingSeverity.High)]
+        };
+
+        try
+        {
+            var scanRoot = directory.CreateSubdirectory("scan");
+            await state.SaveAsync(seed, token);
+            var workerInfo = StartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet");
+            workerInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "ThreatInventory.Worker.dll"));
+            workerInfo.Environment["ThreatInventory__DataDirectory"] = directory.FullName;
+            workerInfo.Environment["ThreatInventory__ControlPipe__UnixSocketPath"] = socketPath;
+            workerInfo.Environment["ThreatInventory__ControlPipe__PipeName"] = pipeName;
+            workerInfo.Environment["ThreatInventory__Discovery__ScanRoots__0"] = scanRoot.FullName;
+            workerInfo.Environment.Remove("CREDENTIALS_DIRECTORY");
+            if (serviceAccount is not null)
+                workerInfo.Environment["ThreatInventory__ServiceAccount"] = serviceAccount;
+            foreach (var feed in new[] { "MozillaUrl", "ChromeUrl", "EndOfLifeUrl", "OsvBaseUrl", "KevUrl" })
+                workerInfo.Environment["ThreatInventory__Intelligence__" + feed] = "http://127.0.0.1:1/";
+
+            using var worker = Process.Start(workerInfo) ?? throw new InvalidOperationException("Could not start worker.");
+            var workerError = worker.StandardError.ReadToEndAsync(token);
+            try
+            {
+                while (await worker.StandardOutput.ReadLineAsync(token) is { } line)
+                    if (line.Contains("Local admin control is listening.", StringComparison.Ordinal))
+                        break;
+                Assert.False(worker.HasExited, worker.HasExited ? await workerError : null);
+                var workerOutput = worker.StandardOutput.ReadToEndAsync(token);
+
+                if (OperatingSystem.IsWindows())
+                {
+                    ThreatInventoryState discovered;
+                    do
+                    {
+                        await Task.Delay(100, token);
+                        discovered = await state.LoadAsync(token);
+                    } while (discovered.LastDiscoveryScanUtc is null);
+                    await state.SaveAsync(discovered with { Apps = seed.Apps, Findings = seed.Findings }, token);
+                }
+                if (OperatingSystem.IsLinux())
+                {
+                    Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(socketPath));
+                    Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                        File.GetUnixFileMode(directory.FullName));
+                    await RejectOversizedRequestAsync(socketPath, token);
+                }
+
+                Assert.Contains("running", (await RunCliAsync(null, "status")).Output);
+                Assert.Equal("running", (await RunJsonAsync("status")).GetProperty("service").GetString());
+                var inventory = await RunCliAsync(null, "inventory", "--name", "fixture", "--vendor", "test", "--path", directory.FullName);
+                Assert.Contains("Application", inventory.Output);
+                Assert.Contains("CLI Fixture", inventory.Output);
+                Assert.Equal("1.2", (await RunJsonAsync("inventory"))[0].GetProperty("installedVersion").GetString());
+                Assert.Equal(0, (await RunJsonAsync("inventory", "--name", "unrelated")).GetArrayLength());
+                Assert.Contains("test-finding", (await RunCliAsync(null, "findings", "--severity", "high", "--type", "cve")).Output);
+
+                var snooze = await RunJsonAsync("snooze", "test-finding", "--reason", "maintenance", "--until", "7d");
+                Assert.True(snooze.GetProperty("snoozed").GetBoolean());
+                var findings = await RunJsonAsync("findings", "--status", "snoozed");
+                Assert.Equal("test-finding", findings[0].GetProperty("id").GetString());
+                Assert.False((await RunJsonAsync("unsnooze", "test-finding")).GetProperty("snoozed").GetBoolean());
+                var isoExpiry = DateTimeOffset.UtcNow.AddDays(1).ToString("O");
+                Assert.True((await RunJsonAsync("snooze", "test-finding", "--reason", "maintenance", "--until", isoExpiry))
+                    .GetProperty("snoozed").GetBoolean());
+                Assert.False((await RunJsonAsync("unsnooze", "test-finding")).GetProperty("snoozed").GetBoolean());
+
+                var config = await RunJsonAsync("config");
+                Assert.False(config.GetProperty("hasSmtpPassword").GetBoolean());
+                const string input = "smtp-fixture-password\nmcp-fixture-token\n";
+                var rotation = await RunCliAsync(input, "secret", "set", "--smtp-password", "--mcp-bearer-token", "--from-stdin", "--json");
+                Assert.Equal(0, rotation.ExitCode);
+                Assert.Contains("updatedAtUtc", rotation.Output);
+                Assert.DoesNotContain("-fixture-", rotation.Output + rotation.Error);
+                config = await RunJsonAsync("config");
+                Assert.True(config.GetProperty("validation").GetProperty("valid").GetBoolean());
+                Assert.True(config.GetProperty("hasSmtpPassword").GetBoolean());
+                Assert.True(config.GetProperty("hasMcpBearerToken").GetBoolean());
+                Assert.DoesNotContain("-fixture-", config.GetRawText());
+                Assert.Contains("hasMcpBearerToken", (await RunCliAsync(null, "config")).Output);
+
+                var rejected = await RunCliAsync(null, "unsnooze", "unknown", "--json");
+                Assert.Equal(1, rejected.ExitCode);
+                Assert.Equal("Finding not found.", JsonSerializer.Deserialize<JsonElement>(rejected.Output).GetProperty("error").GetString());
+                var missing = await RunCliAsync("", "secret", "set", "--smtp-password", "--from-stdin");
+                Assert.Equal(1, missing.ExitCode);
+                Assert.Contains("Missing SMTP password", missing.Error);
+                var accidentalArgument = await RunCliAsync(null, "secret", "set", "--smtp-password", "never-echo-this");
+                Assert.Equal(1, accidentalArgument.ExitCode);
+                Assert.DoesNotContain("never-echo-this", accidentalArgument.Output + accidentalArgument.Error);
+
+                var scan = await RunJsonAsync("scan", "--target", "intel");
+                Assert.True(scan.GetProperty("intelQueued").GetBoolean());
+                Assert.False(workerOutput.IsCompleted);
+            }
+            finally
+            {
+                if (!worker.HasExited)
+                    worker.Kill(entireProcessTree: true);
+                await worker.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+
+        async Task<JsonElement> RunJsonAsync(params string[] args)
+        {
+            var result = await RunCliAsync(null, [.. args, "--json"]);
+            Assert.True(result.ExitCode == 0, result.Output + result.Error);
+            return JsonSerializer.Deserialize<JsonElement>(result.Output);
+        }
+
+        async Task<(int ExitCode, string Output, string Error)> RunCliAsync(string? stdin, params string[] args)
+        {
+            var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "threatinv.exe" : "threatinv");
+            var info = StartInfo(executable);
+            info.RedirectStandardInput = true;
+            info.ArgumentList.Add(OperatingSystem.IsWindows() ? "--pipe" : "--socket");
+            info.ArgumentList.Add(OperatingSystem.IsWindows() ? pipeName : socketPath);
+            if (serviceAccount is not null)
+                info.Environment["ThreatInventory__ServiceAccount"] = serviceAccount;
+            foreach (var arg in args)
+                info.ArgumentList.Add(arg);
+            using var cli = Process.Start(info) ?? throw new InvalidOperationException("Could not start CLI.");
+            try
+            {
+                var stdout = cli.StandardOutput.ReadToEndAsync(token);
+                var stderr = cli.StandardError.ReadToEndAsync(token);
+                if (stdin is not null)
+                    await cli.StandardInput.WriteAsync(stdin.AsMemory(), token);
+                cli.StandardInput.Close();
+                await cli.WaitForExitAsync(token);
+                return (cli.ExitCode, await stdout, await stderr);
+            }
+            finally
+            {
+                if (!cli.HasExited)
+                    cli.Kill(entireProcessTree: true);
+            }
+        }
+    }
+
+    private static ProcessStartInfo StartInfo(string fileName) => new(fileName)
+    {
+        WorkingDirectory = AppContext.BaseDirectory,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false
+    };
+
+    private static async Task RejectOversizedRequestAsync(string socketPath, CancellationToken token)
+    {
+        using var client = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        await client.ConnectAsync(new UnixDomainSocketEndPoint(socketPath), token);
+        using var stream = new NetworkStream(client);
+        var header = new byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32BigEndian(header, 65_537);
+        await stream.WriteAsync(header, token);
+        await stream.ReadExactlyAsync(header, token);
+        var size = BinaryPrimitives.ReadInt32BigEndian(header);
+        Assert.InRange(size, 1, 1024);
+        var payload = new byte[size];
+        await stream.ReadExactlyAsync(payload, token);
+        using var response = JsonDocument.Parse(payload);
+        Assert.False(response.RootElement.GetProperty("ok").GetBoolean());
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static string GetWindowsAccount()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return identity.Name;
+    }
+}

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Alerts;
 using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Control;
 using ThreatInventory.Core.Intelligence;
 using ThreatInventory.Core.Secrets;
 using ThreatInventory.Core.State;
@@ -56,6 +57,8 @@ public static class ServiceCollectionExtensions
         });
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.TryAddSingleton<DiscoveryCoordinator>();
+        services.TryAddSingleton<InventoryWorker>();
+        services.TryAddSingleton<ControlCommandHandler>();
 
         services.TryAddSingleton<IEmailNotifier, MailKitEmailNotifier>();
         services.TryAddSingleton<ActionEmailAlerts>();

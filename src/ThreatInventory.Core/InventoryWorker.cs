@@ -9,6 +9,15 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
 {
     private static readonly TimeSpan MaxScheduleDelay = TimeSpan.FromDays(30);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly SemaphoreSlim _manualScan = new(0, 1);
+
+    public bool TryQueueDiscovery()
+    {
+        if (discovery is null || !discovery.TryReserveFullDiscovery(respectCooldown: true))
+            return false;
+        _manualScan.Release();
+        return true;
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -19,7 +28,17 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
             return;
         }
 
-        await Task.WhenAll(WatchInstallsAsync(discovery, stoppingToken), ScheduleDiscoveryAsync(discovery, stoppingToken));
+        await Task.WhenAll(WatchInstallsAsync(discovery, stoppingToken), ScheduleDiscoveryAsync(discovery, stoppingToken),
+            RunManualScansAsync(discovery, stoppingToken));
+    }
+
+    private async Task RunManualScansAsync(DiscoveryCoordinator coordinator, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            await _manualScan.WaitAsync(token);
+            await RunDiscoveryAsync(() => coordinator.RunReservedFullDiscoveryAsync(token));
+        }
     }
 
     private async Task ScheduleDiscoveryAsync(DiscoveryCoordinator coordinator, CancellationToken token)

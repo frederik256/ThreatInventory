@@ -19,6 +19,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ThreatInventory.UnitTests",
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ThreatInventory.Platform.Windows", "src\ThreatInventory.Platform.Windows\ThreatInventory.Platform.Windows.csproj", "{3F348C90-C45A-4C36-A33E-9D3F44C72390}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ThreatInventory.Cli", "src\ThreatInventory.Cli\ThreatInventory.Cli.csproj", "{924EEFB1-432B-44E5-936D-6E3684C30F83}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -52,6 +54,10 @@ Global
 		{3F348C90-C45A-4C36-A33E-9D3F44C72390}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{3F348C90-C45A-4C36-A33E-9D3F44C72390}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{3F348C90-C45A-4C36-A33E-9D3F44C72390}.Release|Any CPU.Build.0 = Release|Any CPU
+		{924EEFB1-432B-44E5-936D-6E3684C30F83}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{924EEFB1-432B-44E5-936D-6E3684C30F83}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{924EEFB1-432B-44E5-936D-6E3684C30F83}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{924EEFB1-432B-44E5-936D-6E3684C30F83}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{CB2B8136-206E-4193-BA23-FBDC1DDD73CA} = {8A12B9EE-8830-43BB-982E-02C980F7FDEB}
@@ -60,5 +66,6 @@ Global
 		{B8F84222-D331-4A5A-B314-8D7057628C57} = {5A2B8E67-FA72-4F18-BAEB-9AB246D9610B}
 		{3E6A20A6-C648-45C4-9FAD-8BF57C330973} = {5A2B8E67-FA72-4F18-BAEB-9AB246D9610B}
 		{3F348C90-C45A-4C36-A33E-9D3F44C72390} = {8A12B9EE-8830-43BB-982E-02C980F7FDEB}
+		{924EEFB1-432B-44E5-936D-6E3684C30F83} = {8A12B9EE-8830-43BB-982E-02C980F7FDEB}
 	EndGlobalSection
 EndGlobal
