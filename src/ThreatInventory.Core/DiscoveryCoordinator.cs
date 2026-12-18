@@ -4,13 +4,14 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Control;
 using ThreatInventory.Core.Models;
 
 namespace ThreatInventory.Core;
 
 public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> collectors,
     IEnumerable<IFileSystemScanner> scanners, IStateStore stateStore, IOptions<ThreatInventoryOptions> options,
-    TimeProvider clock, ILogger<DiscoveryCoordinator> logger)
+    TimeProvider clock, ILogger<DiscoveryCoordinator> logger, ScanProgressTracker? progress = null)
 {
     private readonly IInstalledAppCollector[] _collectors = collectors.ToArray();
     private readonly IFileSystemScanner? _scanner = scanners.SingleOrDefault();
@@ -43,11 +44,14 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         return false;
     }
 
-    internal async Task RunReservedFullDiscoveryAsync(CancellationToken cancellationToken)
+    internal ScanProgressTracker.Run? QueueProgress() => progress?.QueueDiscovery();
+
+    internal async Task RunReservedFullDiscoveryAsync(CancellationToken cancellationToken,
+        ScanProgressTracker.Run? run = null)
     {
         try
         {
-            await RefreshAsync(true, [], cancellationToken);
+            await RunRefreshAsync(true, [], cancellationToken, run);
         }
         finally
         {
@@ -62,11 +66,20 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         if (changes.Count == 0)
             return;
         await _scan.WaitAsync(cancellationToken);
-        try { await RefreshAsync(false, changes, cancellationToken); }
+        try { await RunRefreshAsync(false, changes, cancellationToken); }
         finally { _scan.Release(); }
     }
 
-    private async Task RefreshAsync(bool full, IReadOnlyList<InstallChange> changes, CancellationToken token)
+    private Task RunRefreshAsync(bool full, IReadOnlyList<InstallChange> changes, CancellationToken token,
+        ScanProgressTracker.Run? run = null)
+    {
+        run ??= QueueProgress();
+        return run is null ? RefreshAsync(full, changes, token, null) :
+            run.ExecuteAsync(() => RefreshAsync(full, changes, token, run), token);
+    }
+
+    private async Task RefreshAsync(bool full, IReadOnlyList<InstallChange> changes, CancellationToken token,
+        ScanProgressTracker.Run? run)
     {
         var sources = changes.Where(change => change.Source is not null)
             .Select(change => change.Source!.Value).ToHashSet();
@@ -78,23 +91,43 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
         var removed = changes.Where(change => change is { Source: null, IsRemoval: true } &&
             !string.IsNullOrWhiteSpace(change.AppId)).Select(change => change.AppId).ToArray();
 
-        var registered = await Task.WhenAll(_collectors.Select(async collector =>
+        var collectors = _collectors.Where(collector => full ||
+            collector is IRegisteredAppSnapshot snapshot && sources.Contains(snapshot.Source)).ToArray();
+        run?.StartPhase(0, collectors.Length);
+        var registered = await Task.WhenAll(collectors.Select(async collector =>
         {
-            if (collector is IRegisteredAppSnapshot snapshot)
-                return (Source: (DiscoverySource?)snapshot.Source, Apps: full || sources.Contains(snapshot.Source)
-                    ? await snapshot.TryCollectSnapshotAsync(token) : null);
-            return (Source: (DiscoverySource?)null, Apps: full ? await collector.CollectAsync(token) : null);
+            var result = collector is IRegisteredAppSnapshot snapshot
+                ? (Source: (DiscoverySource?)snapshot.Source, Apps: await snapshot.TryCollectSnapshotAsync(token))
+                : (Source: (DiscoverySource?)null, Apps: await collector.CollectAsync(token));
+            run?.Advance(0);
+            return result;
         }));
+        run?.CompletePhase(0);
         var scoped = _scanner as IScopedFileSystemScanner;
         FileSystemSnapshot? files = null;
         if (scoped is not null && (scanAllFiles || paths.Length != 0))
         {
-            files = await scoped.ScanSnapshotAsync(options.Value.Discovery, scanAllFiles ? null : paths, token);
+            var scope = scanAllFiles ? null : paths;
+            if (run is not null && scoped is IReportingFileSystemScanner reporting)
+            {
+                run.StartPhase(1, null);
+                files = await reporting.ScanSnapshotAsync(options.Value.Discovery, scope, () => run.Advance(1), token);
+            }
+            else
+            {
+                run?.StartPhase(1, 1, "scans");
+                files = await scoped.ScanSnapshotAsync(options.Value.Discovery, scope, token);
+            }
         }
         else if (scanAllFiles && _scanner is not null)
         {
+            run?.StartPhase(1, 1, "scans");
             files = new FileSystemSnapshot(await _scanner.ScanAsync(options.Value.Discovery, token), []);
         }
+        if (files is not null)
+            run?.CompletePhase(1);
+        else
+            run?.SkipPhase(1);
 
         if (registered.All(result => result.Apps is null) && files is null && removed.Length == 0 && !full)
             return;
@@ -105,8 +138,10 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
             (full || sources.Contains(source)) && result.Apps is null))
             logger.LogDebug("Discovery source {Source} was unavailable; retained its previous evidence.", result.Source);
 
+        run?.StartPhase(2, 1);
         var discovered = registered.SelectMany(result => result.Apps ?? []).Concat(files?.Apps ?? []).ToArray();
         await stateStore.UpdateAsync(Reconcile, token);
+        run?.CompletePhase(2);
 
         ThreatInventoryState Reconcile(ThreatInventoryState state)
         {

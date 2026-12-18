@@ -15,7 +15,9 @@ root.Options.Add(json);
 root.Options.Add(pipe);
 root.Options.Add(socket);
 
-AddCommand("status", "Show service health and scan status.", _ => new("status"));
+var watch = new Option<bool>("--watch") { Description = "Refresh service status until Ctrl+C." };
+var noWait = new Option<bool>("--no-wait") { Description = "Return after queuing instead of waiting for completion." };
+AddCommand("status", "Show service health and scan status.", _ => new("status"), [watch]);
 
 var name = new Option<string?>("--name") { Description = "Match part of an application name." };
 var vendor = new Option<string?>("--vendor") { Description = "Match part of a vendor name." };
@@ -34,8 +36,8 @@ AddCommand("findings", "List update and vulnerability findings.", result => new(
 }, [status, severity, type]);
 
 var target = Choice("--target", "Which scan to start (default: all).", "discovery", "intel", "all");
-AddCommand("scan", "Request a scan without waiting for it to finish.",
-    result => new("scan") { Target = result.GetValue(target) }, [target]);
+AddCommand("scan", "Request a scan and show progress until it finishes.",
+    result => new("scan") { Target = result.GetValue(target) }, [target, noWait]);
 
 var snoozeId = new Argument<string>("id") { Description = "Finding ID." };
 var reason = new Option<string>("--reason") { Required = true, Description = "Why the finding is being snoozed." };
@@ -98,6 +100,8 @@ async Task<int> RunAsync(ParseResult result, Func<CancellationToken, Task<Contro
     CancellationToken token)
 {
     var asJson = result.GetValue(json);
+    var watching = false;
+    var waiting = false;
     try
     {
         if (OperatingSystem.IsWindows() && result.GetValue(socket) is not null ||
@@ -106,9 +110,20 @@ async Task<int> RunAsync(ParseResult result, Func<CancellationToken, Task<Contro
         var client = new ControlPipeClient(result.GetValue(pipe), result.GetValue(socket),
             Environment.GetEnvironmentVariable("ThreatInventory__ServiceAccount"));
         var command = await request(token);
+        watching = command.Command == "status" && result.GetValue(watch);
         var response = await client.SendAsync(command, token);
         if (!response.Ok || response.Data is not { } data)
             return Fail(response.Error ?? "The service returned no data.", asJson);
+        if (watching)
+        {
+            await LiveScanOutput.WatchAsync(AnsiConsole.Console, client, data, asJson, token);
+            return 0;
+        }
+        if (command.Command == "scan" && !result.GetValue(noWait))
+        {
+            waiting = true;
+            return await LiveScanOutput.WaitAsync(AnsiConsole.Console, client, data, asJson, token);
+        }
         if (asJson)
             Console.WriteLine(data.GetRawText());
         else
@@ -116,6 +131,12 @@ async Task<int> RunAsync(ParseResult result, Func<CancellationToken, Task<Contro
         return 0;
     }
     catch (CommandInputException ex) { return Fail(ex.Message, asJson); }
+    catch (ControlActivityException ex) { return Fail(ex.Message, asJson); }
+    catch (OperationCanceledException) when (watching && token.IsCancellationRequested) { return 0; }
+    catch (OperationCanceledException) when (waiting && token.IsCancellationRequested)
+    {
+        return Fail("Stopped waiting. Queued scans continue in the service.", asJson);
+    }
     catch (OperationCanceledException) { return Fail("The control request timed out or was cancelled.", asJson); }
     catch (UnauthorizedAccessException)
     {

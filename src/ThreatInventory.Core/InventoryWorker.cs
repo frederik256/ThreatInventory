@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Control;
 
 namespace ThreatInventory.Core;
 
@@ -15,11 +16,17 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
     private static readonly TimeSpan MaxScheduleDelay = TimeSpan.FromDays(30);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly SemaphoreSlim _manualScan = new(0, 1);
+    private ScanProgressTracker.Run? _manualRun;
 
-    public bool TryQueueDiscovery()
+    public bool TryQueueDiscovery() => TryQueueDiscovery(out _);
+
+    internal bool TryQueueDiscovery(out Guid? scanId)
     {
+        scanId = null;
         if (discovery is null || !discovery.TryReserveFullDiscovery(respectCooldown: true))
             return false;
+        _manualRun = discovery.QueueProgress();
+        scanId = _manualRun?.Id;
         _manualScan.Release();
         return true;
     }
@@ -42,7 +49,9 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
         while (!token.IsCancellationRequested)
         {
             await _manualScan.WaitAsync(token);
-            await RunDiscoveryAsync(() => coordinator.RunReservedFullDiscoveryAsync(token));
+            var run = _manualRun;
+            _manualRun = null;
+            await RunDiscoveryAsync(() => coordinator.RunReservedFullDiscoveryAsync(token, run));
         }
     }
 

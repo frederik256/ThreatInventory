@@ -58,12 +58,46 @@ public sealed class ControlAndCliTests
         Assert.Equal(0, data.GetProperty("snoozedFindings").GetInt32());
         Assert.Equal(1, data.GetProperty("resolvedFindings").GetInt32());
         Assert.Equal(Now.AddHours(2), data.GetProperty("nextIntelScanUtc").GetDateTimeOffset());
+        Assert.Empty(data.GetProperty("activity").EnumerateArray());
         fixture.State.State = new();
         data = JsonSerializer.SerializeToElement((await fixture.Send("status")).Data, Json);
         Assert.Equal(0, data.GetProperty("inventoryCount").GetInt32());
         Assert.Equal(JsonValueKind.Null, data.GetProperty("nextIntelScanUtc").ValueKind);
         fixture.State.Fail = true;
         Assert.False((await fixture.Send("status")).Ok);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscoveryActivityReportsFileCountsAndRetainsTheResult(bool fail)
+    {
+        using var fixture = new Fixture(new ReportingScanner(fail));
+        var scan = fixture.Discovery.TryTriggerDiscoveryAsync();
+        var status = JsonSerializer.SerializeToElement((await fixture.Send("status")).Data, Json);
+        var activity = Assert.Single(status.GetProperty("activity").EnumerateArray());
+        var id = activity.GetProperty("id").GetGuid();
+        Assert.Equal("running", activity.GetProperty("state").GetString());
+        Assert.Equal(Now, activity.GetProperty("startedAtUtc").GetDateTimeOffset());
+        var phase = activity.GetProperty("phases")[1];
+        Assert.Equal("running", phase.GetProperty("state").GetString());
+        Assert.Equal("files", phase.GetProperty("unit").GetString());
+        Assert.Equal(128, phase.GetProperty("processed").GetInt32());
+        Assert.Equal(JsonValueKind.Null, phase.GetProperty("total").ValueKind);
+        Assert.False((await fixture.Send("scan.progress")).Ok);
+
+        fixture.Scanner!.Finish.SetResult();
+        if (fail)
+            await Assert.ThrowsAsync<IOException>(() => scan);
+        else
+            Assert.True(await scan);
+        status = JsonSerializer.SerializeToElement((await fixture.Send("status")).Data, Json);
+        Assert.Empty(status.GetProperty("activity").EnumerateArray());
+        var result = await fixture.Handler.HandleAsync(new("scan.progress") { ScanIds = [id] });
+        var recorded = Assert.Single(Assert.IsType<ScanProgressSnapshot[]>(result.Data));
+        Assert.Equal(fail ? "failed" : "completed", recorded.State);
+        Assert.Equal(128, recorded.Phases[1].Processed);
+        Assert.Equal(fail ? "skipped" : "completed", recorded.Phases[2].State);
     }
 
     [Fact]
@@ -99,6 +133,8 @@ public sealed class ControlAndCliTests
         Assert.True(response.Ok);
         Assert.False(data.GetProperty("discoveryQueued").GetBoolean());
         Assert.True(data.GetProperty("intelQueued").GetBoolean());
+        Assert.Equal("Discovery is not available on this platform.", data.GetProperty("discoveryRejectionReason").GetString());
+        Assert.Equal(JsonValueKind.Null, data.GetProperty("intelRejectionReason").ValueKind);
         Assert.False((await fixture.Handler.HandleAsync(new("scan") { Target = "discovery" })).Ok);
         Assert.False((await fixture.Handler.HandleAsync(new("scan") { Target = "bad" })).Ok);
         fixture.Intelligence.Accept = false;
@@ -191,6 +227,9 @@ public sealed class ControlAndCliTests
     [InlineData("inventory", """[{"productName":"[bold]App\u001b","installedVersion":"1.0"}]""", "[bold]App")]
     [InlineData("findings", """[{"id":"finding-example","severity":"critical"}]""", "finding-example")]
     [InlineData("config", """{"validation":{"valid":false,"errors":["Invalid setting"]}}""", "Invalid setting")]
+    [InlineData("status", """{"service":"running","activity":[]}""", "No scans running.")]
+    [InlineData("status", """{"activity":[{"target":"intel","state":"running","elapsedSeconds":65,"phases":[{"name":"Refresh intelligence feeds","unit":"feeds","processed":2,"total":4,"state":"running"}]}]}""", "50%")]
+    [InlineData("status", """{"activity":[{"target":"discovery","state":"running","elapsedSeconds":65,"phases":[{"name":"Scan filesystem","unit":"files","processed":75,"state":"running"}]}]}""", "75 files")]
     public void HumanOutputDisplaysTablesOrAnEmptyMessageWithoutInterpretingMarkup(string command, string json, string visible)
     {
         using var output = new StringWriter();
@@ -208,18 +247,42 @@ public sealed class ControlAndCliTests
         public IntelTrigger Intelligence { get; } = new();
         public IOptions<ThreatInventoryOptions> Options { get; } = Microsoft.Extensions.Options.Options.Create(new ThreatInventoryOptions());
         public ControlCommandHandler Handler { get; }
+        public DiscoveryCoordinator Discovery { get; }
+        public ReportingScanner? Scanner { get; }
         private readonly InventoryWorker _worker;
 
-        public Fixture()
+        public Fixture(ReportingScanner? scanner = null)
         {
             var clock = new FixedClock();
-            var discovery = new DiscoveryCoordinator([], [], State, Options, clock, NullLogger<DiscoveryCoordinator>.Instance);
-            _worker = new InventoryWorker(NullLogger<InventoryWorker>.Instance, discovery);
-            Handler = new ControlCommandHandler(State, Secrets, Options, clock, Intelligence, _worker, discovery);
+            var progress = new ScanProgressTracker(clock);
+            Scanner = scanner;
+            Discovery = new DiscoveryCoordinator([], scanner is null ? [] : [scanner], State, Options, clock,
+                NullLogger<DiscoveryCoordinator>.Instance, progress);
+            _worker = new InventoryWorker(NullLogger<InventoryWorker>.Instance, Discovery);
+            Handler = new ControlCommandHandler(State, Secrets, Options, clock, Intelligence, _worker, Discovery, progress);
         }
 
         public Task<ControlResult> Send(string command) => Handler.HandleAsync(new(command));
         public void Dispose() => _worker.Dispose();
+    }
+
+    private sealed class ReportingScanner(bool fail) : IReportingFileSystemScanner
+    {
+        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IReadOnlyList<InstalledApp>> ScanAsync(DiscoveryOptions options, CancellationToken token) =>
+            throw new NotSupportedException();
+
+        public Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+            CancellationToken token) => throw new NotSupportedException();
+
+        public async Task<FileSystemSnapshot> ScanSnapshotAsync(DiscoveryOptions options, IReadOnlyList<string>? paths,
+            Action? fileProcessed, CancellationToken token)
+        {
+            Parallel.For(0, 128, _ => fileProcessed?.Invoke());
+            await Finish.Task.WaitAsync(token);
+            return fail ? throw new IOException("Test scanner failed.") : new([], []);
+        }
     }
 
     private sealed class StateStore : IStateStore

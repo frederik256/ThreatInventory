@@ -219,6 +219,9 @@ public sealed class WindowsDiscoveryTests
         var empty = await Scanner(files, reader).ScanSnapshotAsync(options, [], default);
         Assert.Empty(empty.Apps);
         Assert.Empty(empty.UnreadablePaths);
+        var processed = 0;
+        await Scanner(files, reader).ScanSnapshotAsync(options, null, () => Interlocked.Increment(ref processed), default);
+        Assert.Equal(1, processed);
     }
 
     [Fact]

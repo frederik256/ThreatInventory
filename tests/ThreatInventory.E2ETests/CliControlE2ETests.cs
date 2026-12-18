@@ -14,6 +14,76 @@ namespace ThreatInventory.E2ETests;
 public sealed class CliControlE2ETests
 {
     [Fact]
+    public async Task CliRetainsCompletedScanAfterServiceStopsReturningIt()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var directory = Directory.CreateTempSubdirectory("threatinv-progress-");
+        var path = Path.Combine(directory.FullName, "control.sock");
+        var discoveryId = Guid.NewGuid();
+        var intelId = Guid.NewGuid();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        try
+        {
+            using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+            listener.Bind(new UnixDomainSocketEndPoint(path));
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            listener.Listen(1);
+            var info = StartInfo(Path.Combine(AppContext.BaseDirectory, "threatinv"));
+            foreach (var arg in new[] { "--socket", path, "scan", "--json" })
+                info.ArgumentList.Add(arg);
+            using var cli = Process.Start(info) ?? throw new InvalidOperationException("Could not start CLI.");
+            var stdout = cli.StandardOutput.ReadToEndAsync(token);
+            var stderr = cli.StandardError.ReadToEndAsync(token);
+            try
+            {
+                await RespondAsync(new { discoveryScanId = discoveryId, intelScanId = intelId });
+                var firstPoll = await RespondAsync(new[]
+                {
+                    Snapshot(discoveryId, "discovery", "completed"), Snapshot(intelId, "intel", "running")
+                });
+                Assert.Equal("scan.progress", firstPoll.GetProperty("command").GetString());
+                var secondPoll = await RespondAsync(new[] { Snapshot(intelId, "intel", "completed") });
+                await cli.WaitForExitAsync(token);
+                var output = await stdout;
+                Assert.True(cli.ExitCode == 0, output + await stderr);
+                Assert.Equal(intelId, Assert.Single(secondPoll.GetProperty("scanIds").EnumerateArray()).GetGuid());
+                var scans = JsonSerializer.Deserialize<JsonElement>(output).GetProperty("scans");
+                Assert.Equal(new[] { discoveryId, intelId }, scans.EnumerateArray().Select(scan => scan.GetProperty("id").GetGuid()));
+                Assert.All(scans.EnumerateArray(), scan => Assert.Equal("completed", scan.GetProperty("state").GetString()));
+            }
+            finally
+            {
+                if (!cli.HasExited)
+                    cli.Kill(entireProcessTree: true);
+            }
+
+            async Task<JsonElement> RespondAsync(object data)
+            {
+                using var socket = await listener.AcceptAsync(token);
+                using var stream = new NetworkStream(socket);
+                var header = new byte[sizeof(int)];
+                await stream.ReadExactlyAsync(header, token);
+                var size = BinaryPrimitives.ReadInt32BigEndian(header);
+                Assert.InRange(size, 1, 4096);
+                var request = new byte[size];
+                await stream.ReadExactlyAsync(request, token);
+                var response = JsonSerializer.SerializeToUtf8Bytes(new { ok = true, data });
+                BinaryPrimitives.WriteInt32BigEndian(header, response.Length);
+                await stream.WriteAsync(header, token);
+                await stream.WriteAsync(response, token);
+                return JsonSerializer.Deserialize<JsonElement>(request);
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+
+        static object Snapshot(Guid id, string target, string state) =>
+            new { id, target, state, elapsedSeconds = 0, phases = Array.Empty<object>() };
+    }
+
+    [Fact]
     public async Task WorkerKeepsScanningWhenControlSocketCannotStart()
     {
         if (!OperatingSystem.IsLinux())
@@ -94,6 +164,7 @@ public sealed class CliControlE2ETests
             workerInfo.Environment["ThreatInventory__ControlPipe__UnixSocketPath"] = socketPath;
             workerInfo.Environment["ThreatInventory__ControlPipe__PipeName"] = pipeName;
             workerInfo.Environment["ThreatInventory__Discovery__ScanRoots__0"] = scanRoot.FullName;
+            workerInfo.Environment["ThreatInventory__Schedule__TriggerCooldown"] = "00:00:00.001";
             workerInfo.Environment.Remove("CREDENTIALS_DIRECTORY");
             if (serviceAccount is not null)
                 workerInfo.Environment["ThreatInventory__ServiceAccount"] = serviceAccount;
@@ -131,6 +202,33 @@ public sealed class CliControlE2ETests
 
                 Assert.Contains("running", (await RunCliAsync(null, "status")).Output);
                 Assert.Equal("running", (await RunJsonAsync("status")).GetProperty("service").GetString());
+                using (var watch = StartCli("status", "--watch", "--json"))
+                {
+                    try
+                    {
+                        for (var index = 0; index < 2; index++)
+                        {
+                            var snapshot = await watch.StandardOutput.ReadLineAsync(token);
+                            Assert.NotNull(snapshot);
+                            var data = JsonSerializer.Deserialize<JsonElement>(snapshot);
+                            Assert.Equal("running", data.GetProperty("service").GetString());
+                            Assert.Equal(JsonValueKind.Array, data.GetProperty("activity").ValueKind);
+                        }
+                    }
+                    finally
+                    {
+                        if (!watch.HasExited)
+                            watch.Kill(entireProcessTree: true);
+                        await watch.WaitForExitAsync(token);
+                    }
+                }
+                if (OperatingSystem.IsLinux() && File.Exists("/usr/bin/script"))
+                    await AssertPlainWatchOnDumbTerminalAsync(socketPath, token);
+                if (OperatingSystem.IsLinux())
+                {
+                    await AssertWatchStopsWhenOutputClosesAsync("status", "--watch");
+                    await AssertWatchStopsWhenOutputClosesAsync("status", "--watch", "--json");
+                }
                 var inventory = await RunCliAsync(null, "inventory", "--name", "fixture", "--vendor", "test", "--path", directory.FullName);
                 Assert.Contains("Application", inventory.Output);
                 Assert.Contains("CLI Fixture", inventory.Output);
@@ -178,6 +276,21 @@ public sealed class CliControlE2ETests
 
                 var scan = await RunJsonAsync("scan", "--target", "intel");
                 Assert.True(scan.GetProperty("intelQueued").GetBoolean());
+                var completed = Assert.Single(scan.GetProperty("scans").EnumerateArray());
+                Assert.Equal(scan.GetProperty("intelScanId").GetGuid(), completed.GetProperty("id").GetGuid());
+                Assert.Equal("completed", completed.GetProperty("state").GetString());
+                Assert.All(completed.GetProperty("phases").EnumerateArray(), phase =>
+                    Assert.Contains(phase.GetProperty("state").GetString(), new[] { "completed", "skipped" }));
+                if (OperatingSystem.IsLinux())
+                {
+                    var partial = await RunCliAsync(null, "scan");
+                    Assert.Equal(0, partial.ExitCode);
+                    Assert.Contains("Intelligence: completed", partial.Output);
+                    Assert.Contains("Discovery: not queued — Discovery is not available on this platform.", partial.Output);
+                }
+                var detached = await RunJsonAsync("scan", "--target", "intel", "--no-wait");
+                Assert.True(detached.GetProperty("intelQueued").GetBoolean());
+                Assert.False(detached.TryGetProperty("scans", out _));
                 Assert.False(workerOutput.IsCompleted);
             }
             finally
@@ -199,18 +312,26 @@ public sealed class CliControlE2ETests
             return JsonSerializer.Deserialize<JsonElement>(result.Output);
         }
 
+        async Task AssertWatchStopsWhenOutputClosesAsync(params string[] args)
+        {
+            using var watch = StartCli(args);
+            try
+            {
+                Assert.NotNull(await watch.StandardOutput.ReadLineAsync(token));
+                watch.StandardOutput.Dispose();
+                await watch.WaitForExitAsync(token).WaitAsync(TimeSpan.FromSeconds(5), token);
+                Assert.Equal(0, watch.ExitCode);
+            }
+            finally
+            {
+                if (!watch.HasExited)
+                    watch.Kill(entireProcessTree: true);
+            }
+        }
+
         async Task<(int ExitCode, string Output, string Error)> RunCliAsync(string? stdin, params string[] args)
         {
-            var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "threatinv.exe" : "threatinv");
-            var info = StartInfo(executable);
-            info.RedirectStandardInput = true;
-            info.ArgumentList.Add(OperatingSystem.IsWindows() ? "--pipe" : "--socket");
-            info.ArgumentList.Add(OperatingSystem.IsWindows() ? pipeName : socketPath);
-            if (serviceAccount is not null)
-                info.Environment["ThreatInventory__ServiceAccount"] = serviceAccount;
-            foreach (var arg in args)
-                info.ArgumentList.Add(arg);
-            using var cli = Process.Start(info) ?? throw new InvalidOperationException("Could not start CLI.");
+            using var cli = StartCli(args);
             try
             {
                 var stdout = cli.StandardOutput.ReadToEndAsync(token);
@@ -227,6 +348,20 @@ public sealed class CliControlE2ETests
                     cli.Kill(entireProcessTree: true);
             }
         }
+
+        Process StartCli(params string[] args)
+        {
+            var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "threatinv.exe" : "threatinv");
+            var info = StartInfo(executable);
+            info.RedirectStandardInput = true;
+            info.ArgumentList.Add(OperatingSystem.IsWindows() ? "--pipe" : "--socket");
+            info.ArgumentList.Add(OperatingSystem.IsWindows() ? pipeName : socketPath);
+            if (serviceAccount is not null)
+                info.Environment["ThreatInventory__ServiceAccount"] = serviceAccount;
+            foreach (var arg in args)
+                info.ArgumentList.Add(arg);
+            return Process.Start(info) ?? throw new InvalidOperationException("Could not start CLI.");
+        }
     }
 
     private static ProcessStartInfo StartInfo(string fileName) => new(fileName)
@@ -236,6 +371,36 @@ public sealed class CliControlE2ETests
         RedirectStandardError = true,
         UseShellExecute = false
     };
+
+    private static async Task AssertPlainWatchOnDumbTerminalAsync(string socketPath, CancellationToken token)
+    {
+        var info = StartInfo("/usr/bin/script");
+        info.RedirectStandardInput = true;
+        info.Environment["TERM"] = "dumb";
+        info.Environment["THREATINV_TEST_SOCKET"] = socketPath;
+        foreach (var arg in new[] { "-q", "-c", "./threatinv --socket \"$THREATINV_TEST_SOCKET\" status --watch", "/dev/null" })
+            info.ArgumentList.Add(arg);
+        using var watch = Process.Start(info) ?? throw new InvalidOperationException("Could not start watch in a terminal.");
+        try
+        {
+            for (var snapshots = 0; snapshots < 2;)
+            {
+                var line = await watch.StandardOutput.ReadLineAsync(token);
+                Assert.NotNull(line);
+                Assert.DoesNotContain("Refreshing", line);
+                Assert.DoesNotContain("ThreatInventory status", line);
+                Assert.DoesNotContain('\u001b', line);
+                if (line.Contains("service", StringComparison.Ordinal))
+                    snapshots++;
+            }
+        }
+        finally
+        {
+            if (!watch.HasExited)
+                watch.Kill(entireProcessTree: true);
+            await watch.WaitForExitAsync(token);
+        }
+    }
 
     private static async Task ReadDelayedPipeResponseAsync(string pipeName, CancellationToken token)
     {

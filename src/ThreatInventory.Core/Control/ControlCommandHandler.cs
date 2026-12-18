@@ -11,7 +11,7 @@ namespace ThreatInventory.Core.Control;
 
 public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore secretsStore,
     IOptions<ThreatInventoryOptions> options, TimeProvider clock, IIntelligenceScanTrigger intelligence,
-    InventoryWorker worker, DiscoveryCoordinator discovery)
+    InventoryWorker worker, DiscoveryCoordinator discovery, ScanProgressTracker? progress = null)
 {
     private readonly SemaphoreSlim _secretUpdates = new(1, 1);
 
@@ -25,6 +25,7 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
                 "inventory" => await InventoryAsync(request, token),
                 "findings" => await FindingsAsync(request, token),
                 "scan" => Scan(request.Target),
+                "scan.progress" => ScanProgress(request.ScanIds),
                 "snooze" => await SetSnoozeAsync(request, true, token),
                 "unsnooze" => await SetSnoozeAsync(request, false, token),
                 "secret.set" => await SetSecretsAsync(request, token),
@@ -56,7 +57,8 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
             InventoryCount = state.Apps.Count,
             ActiveFindings = counts.GetValueOrDefault(FindingStatus.Active),
             SnoozedFindings = counts.GetValueOrDefault(FindingStatus.Snoozed),
-            ResolvedFindings = counts.GetValueOrDefault(FindingStatus.Resolved)
+            ResolvedFindings = counts.GetValueOrDefault(FindingStatus.Resolved),
+            Activity = progress?.Activity() ?? []
         });
     }
 
@@ -128,19 +130,35 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
 
     private ControlResult Scan(string? target)
     {
+        const string unavailable = "Discovery is not available on this platform.";
+        const string busyOrCooldown = "A scan is already running or on cooldown.";
         target ??= "all";
         if (target is not ("discovery" or "intel" or "all"))
             return ControlResult.Failure("Scan target must be discovery, intel, or all.");
         var discoveryRequested = target is "discovery" or "all";
         var intelRequested = target is "intel" or "all";
-        var discoveryQueued = discoveryRequested && worker.TryQueueDiscovery();
-        var intelQueued = intelRequested && intelligence.TryTrigger();
+        Guid? discoveryScanId = null;
+        Guid? intelScanId = null;
+        var discoveryQueued = discoveryRequested && worker.TryQueueDiscovery(out discoveryScanId);
+        var intelQueued = intelRequested && intelligence.TryTrigger(out intelScanId);
         if (!discoveryQueued && !intelQueued)
             return ControlResult.Failure(target == "discovery" && !discovery.IsAvailable
-                ? "Discovery is not available on this platform."
+                ? unavailable
                 : "No scan was queued. A scan is already running or on cooldown.");
-        return ControlResult.Success(new { Target = target, DiscoveryQueued = discoveryQueued, IntelQueued = intelQueued });
+        return ControlResult.Success(new
+        {
+            Target = target, DiscoveryQueued = discoveryQueued, IntelQueued = intelQueued, DiscoveryScanId = discoveryScanId,
+            IntelScanId = intelScanId,
+            DiscoveryRejectionReason = discoveryRequested && !discoveryQueued
+                ? discovery.IsAvailable ? busyOrCooldown : unavailable
+                : null,
+            IntelRejectionReason = intelRequested && !intelQueued ? busyOrCooldown : null
+        });
     }
+
+    private ControlResult ScanProgress(Guid[]? ids) => ids is { Length: > 0 and <= 2 }
+        ? ControlResult.Success(progress?.Find(ids) ?? [])
+        : ControlResult.Failure("Specify one or two scan IDs.");
 
     private async Task<ControlResult> SetSnoozeAsync(ControlRequest request, bool snooze, CancellationToken token)
     {
