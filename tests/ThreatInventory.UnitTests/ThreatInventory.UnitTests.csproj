@@ -10,5 +10,6 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" PrivateAssets="all" />
     <ProjectReference Include="../../src/ThreatInventory.Core/ThreatInventory.Core.csproj" />
     <ProjectReference Include="../../src/ThreatInventory.Platform.Windows/ThreatInventory.Platform.Windows.csproj" />
+    <ProjectReference Include="../../src/ThreatInventory.Worker/ThreatInventory.Worker.csproj" />
   </ItemGroup>
 </Project>
