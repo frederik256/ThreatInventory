@@ -240,6 +240,46 @@ public sealed class ControlAndCliTests
         Assert.DoesNotContain('\u001b', output.ToString());
     }
 
+    [Fact]
+    public void IdleStatusShowsScanColumnsWithoutInventingProgress()
+    {
+        using var output = new StringWriter();
+        var console = AnsiConsole.Create(new AnsiConsoleSettings { Ansi = AnsiSupport.No, Out = new AnsiConsoleOutput(output) });
+        using var document = JsonDocument.Parse("""{"service":"running","activity":[]}""");
+
+        ControlOutput.Write(console, "status", document.RootElement);
+
+        var text = output.ToString();
+        Assert.Contains("Current phase", text);
+        Assert.Contains("Elapsed", text);
+        Assert.Contains("Items processed", text);
+        Assert.Contains("Phase progress", text);
+        Assert.Contains("Idle", text);
+        Assert.DoesNotContain('%', text);
+    }
+
+    [Theory]
+    [InlineData(false, "==========----------", "----===-------------")]
+    [InlineData(true, "━━━━━━━━━━──────────", "────━━━─────────────")]
+    public void ScanPanelRendersDeterminateAndIndeterminateBarsForConsoleEncoding(bool unicode, string determinate,
+        string indeterminate)
+    {
+        using var output = new StringWriter();
+        var console = AnsiConsole.Create(new AnsiConsoleSettings { Ansi = AnsiSupport.No, Out = new AnsiConsoleOutput(output) });
+        console.Profile.Width = 120;
+        ScanProgressSnapshot[] runs =
+        [
+            new(Guid.NewGuid(), "intel", "running", Now, 2, [new("Refresh feeds", "feeds", 2, 4, "running")]),
+            new(Guid.NewGuid(), "discovery", "running", Now, 2, [new("Scan filesystem", "files", 75, null, "running")])
+        ];
+
+        console.Write(LiveScanOutput.ScanPanel(runs, [], frame: 4, unicode: unicode));
+        var text = output.ToString();
+        Assert.Contains($"{determinate} 50%", text);
+        Assert.Contains($"{indeterminate} Unknown total", text);
+        Assert.Contains("75 files", text);
+    }
+
     private sealed class Fixture : IDisposable
     {
         public StateStore State { get; } = new();
