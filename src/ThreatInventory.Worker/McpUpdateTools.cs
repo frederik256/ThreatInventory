@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Net;
+using System.Net.NetworkInformation;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -14,6 +16,8 @@ namespace ThreatInventory.Worker;
 internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvider clock,
     IIntelligenceScanTrigger intelligence, IDiscoveryScanTrigger discovery)
 {
+    private static readonly string LocalDomain = ReadLocalDomain();
+
     [McpServerTool(Name = "list_updates", ReadOnly = true, OpenWorld = false, UseStructuredContent = true)]
     [Description("List actionable updates only. Filter by type (Vulnerability, EndOfLife, Outdated, or KEV) or minimum severity (Low, Medium, High, Critical).")]
     public async Task<UpdatePage> ListUpdatesAsync(string? type = null, string? minimumSeverity = null,
@@ -131,11 +135,25 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
     private static bool IsPrivateProductWord(string word)
     {
         var label = word.Trim('(', ')', '.');
-        if (label.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase) ||
+        var machine = Environment.MachineName;
+        if (label.Equals(machine, StringComparison.OrdinalIgnoreCase) ||
+            label.StartsWith(machine + ".", StringComparison.OrdinalIgnoreCase) ||
             label.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase))
             return true;
-        return label.Contains('.') && Uri.CheckHostName(label) != UriHostNameType.Unknown &&
-            !label.Equals("Node.js", StringComparison.OrdinalIgnoreCase);
+        return (label.Contains('.') && IPAddress.TryParse(label, out _)) ||
+            IsWithinDomain(label, "localhost") || IsWithinDomain(label, "local") ||
+            IsWithinDomain(label, "internal") || IsWithinDomain(label, "home.arpa") ||
+            (LocalDomain.Length != 0 && IsWithinDomain(label, LocalDomain));
+    }
+
+    private static bool IsWithinDomain(string label, string domain) =>
+        label.Equals(domain, StringComparison.OrdinalIgnoreCase) ||
+        label.EndsWith("." + domain, StringComparison.OrdinalIgnoreCase);
+
+    private static string ReadLocalDomain()
+    {
+        try { return IPGlobalProperties.GetIPGlobalProperties().DomainName.Trim('.'); }
+        catch (NetworkInformationException) { return ""; }
     }
 
     private static string? PublicVersion(string? value) =>
