@@ -218,8 +218,12 @@ if ($null -eq $config.ThreatInventory) {
     $config | Add-Member -NotePropertyName ThreatInventory -NotePropertyValue ([pscustomobject]@{}) -Force
 }
 $config.ThreatInventory | Add-Member -NotePropertyName DataDirectory -NotePropertyValue $dataRoot -Force
-$config.ThreatInventory | Add-Member -NotePropertyName StatePath -NotePropertyValue (Join-Path $dataRoot 'state.json') -Force
-$config.ThreatInventory | Add-Member -NotePropertyName SecretsPath -NotePropertyValue (Join-Path $secretsRoot 'secrets.dat') -Force
+if ($null -eq $config.ThreatInventory.StatePath) {
+    $config.ThreatInventory | Add-Member -NotePropertyName StatePath -NotePropertyValue (Join-Path $dataRoot 'state.json') -Force
+}
+if ($null -eq $config.ThreatInventory.SecretsPath) {
+    $config.ThreatInventory | Add-Member -NotePropertyName SecretsPath -NotePropertyValue (Join-Path $secretsRoot 'secrets.dat') -Force
+}
 $config.ThreatInventory | Add-Member -NotePropertyName ServiceAccount -NotePropertyValue $account -Force
 $config | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $configPath -Encoding UTF8
 Set-Acl -LiteralPath $configPath -AclObject (Get-PrivateAcl -Directory $false -ServiceRights ReadAndExecute)
