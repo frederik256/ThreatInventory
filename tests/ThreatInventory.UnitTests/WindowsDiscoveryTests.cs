@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using ThreatInventory.Core.Abstractions;
 using ThreatInventory.Core.Configuration;
 using ThreatInventory.Core.Models;
@@ -126,6 +127,33 @@ public sealed class WindowsDiscoveryTests
         Assert.Null(reader.Read(prefix, 65536));
         Assert.Null(reader.Read(empty, 65536));
         Assert.Null(reader.Read(nonPe, 65536));
+    }
+
+    [Fact]
+    public async Task FileSystemSignalIncludesInPlaceWritesToNonstandardExtensions()
+    {
+        var directory = Directory.CreateTempSubdirectory("threatinventory-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "portable.bin");
+            await File.WriteAllTextAsync(path, "before");
+            var settings = new ThreatInventoryOptions { Discovery = new DiscoveryOptions { ScanRoots = [directory.FullName] } };
+            var source = new FileSystemInstallSignals(Options.Create(settings),
+                NullLogger<FileSystemInstallSignals>.Instance);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var change = new TaskCompletionSource<InstallChange>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var subscription = source.Subscribe(signal =>
+            {
+                if (signal.Path == path)
+                    change.TrySetResult(signal);
+            }, timeout.Token);
+
+            await File.AppendAllTextAsync(path, "after", timeout.Token);
+            var signal = await change.Task.WaitAsync(timeout.Token);
+            Assert.False(signal.IsRemoval);
+            Assert.Equal(DiscoverySource.FileSystem, signal.Source);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact]

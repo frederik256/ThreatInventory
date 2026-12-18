@@ -108,11 +108,7 @@ internal sealed class FileSystemInstallSignals(IOptions<ThreatInventoryOptions> 
                         NotifyFilters.LastWrite
                 };
                 watcher.Created += (_, args) => Signal(args.FullPath, false);
-                watcher.Changed += (_, args) =>
-                {
-                    if (ScanPaths.IsPeCandidate(args.FullPath))
-                        Signal(args.FullPath, false);
-                };
+                watcher.Changed += (_, args) => Signal(args.FullPath, false);
                 watcher.Deleted += (_, args) => Signal(args.FullPath, true);
                 watcher.Renamed += (_, args) => { Signal(args.OldFullPath, true); Signal(args.FullPath, false); };
                 watcher.Error += (_, _) => publish(new InstallChange("", false) { Source = DiscoverySource.FileSystem });

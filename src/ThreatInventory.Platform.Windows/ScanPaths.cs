@@ -60,7 +60,4 @@ internal sealed class ScanPaths(DiscoveryOptions options)
 
     internal bool IsInScope(string path) => _roots.Any(root => Contains(root, path)) && !IsExcluded(path);
 
-    internal static bool IsPeCandidate(string path) =>
-        Path.GetExtension(path).ToLowerInvariant() is "" or ".exe" or ".dll" or ".sys" or ".ocx" or ".scr" or
-            ".cpl" or ".drv" or ".efi" or ".ax" or ".mui" or ".com" or ".acm";
 }
