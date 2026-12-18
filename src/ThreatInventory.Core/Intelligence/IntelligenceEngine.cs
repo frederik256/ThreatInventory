@@ -108,6 +108,7 @@ public sealed class IntelligenceEngine(IStateStore store, IEnumerable<IIntellige
             if (finding.Status == FindingStatus.Resolved || !id.StartsWith("intel:", StringComparison.Ordinal))
                 continue;
             var isKev = finding.VulnerabilityId is { } reference && (kev.Contains(reference) ||
+                finding.CveAliases?.Any(kev.Contains) == true ||
                 (!completed.Contains(KevFeed.FeedName) &&
                  (finding.IsKnownExploited || existing.GetValueOrDefault(id)?.IsKnownExploited == true)));
             findings[id] = finding with

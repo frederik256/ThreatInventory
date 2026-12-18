@@ -89,6 +89,27 @@ public sealed class IntelligenceTests
     }
 
     [Fact]
+    public async Task KevMatchesAnUpstreamCveWithoutCreatingACveFinding()
+    {
+        var store = new MemoryStore { State = new() { Apps = [new("a", "App", "1.0")] } };
+        var osv = new TestFeed(OsvFeed.FeedName, (_, _) => Task.FromResult<IntelligenceFeedResult>(new(
+            [new("source", "a", FindingType.Vulnerability, FindingSeverity.Medium)
+            {
+                VulnerabilityId = "DISTRO-1", CveAliases = ["CVE-2025-1234", "CVE-2025-2345"]
+            }], null)));
+        var kev = new TestFeed(KevFeed.FeedName, (_, _) => Task.FromResult<IntelligenceFeedResult>(new([], null)
+        {
+            KnownExploitedCves = new HashSet<string> { "CVE-2025-2345" }
+        }));
+
+        await Engine(store, osv, kev).RunAsync();
+
+        var finding = Assert.Single(store.State.Findings);
+        Assert.Equal("DISTRO-1", finding.VulnerabilityId);
+        Assert.True(finding.IsKnownExploited);
+    }
+
+    [Fact]
     public async Task PreservesSnoozeAndFailedFeedFindingsUntilACompleteScanClearsThem()
     {
         const string id = "intel:Vulnerability:CVE-2025-1234:a";

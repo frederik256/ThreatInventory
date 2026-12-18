@@ -123,10 +123,16 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                     throw new InvalidDataException("OSV advisory ID did not match the request.");
                 if (advisory.Text("withdrawn") is not null)
                     return new([], null);
-                var cves = advisory.Array("aliases").Concat(advisory.Array("upstream"))
+                var upstreamCves = advisory.Array("upstream")
+                    .Where(alias => alias.ValueKind == JsonValueKind.String)
+                    .Select(alias => alias.GetString()!).Where(cve => CveId().IsMatch(cve))
+                    .Distinct(StringComparer.Ordinal).ToArray();
+                var cves = advisory.Array("aliases")
                     .Where(alias => alias.ValueKind == JsonValueKind.String)
                     .Select(alias => alias.GetString()!).Append(id).Where(cve => CveId().IsMatch(cve))
                     .Distinct(StringComparer.Ordinal).ToArray();
+                var bundled = upstreamCves.Length > 0;
+                var aliases = bundled ? cves.Concat(upstreamCves).Distinct(StringComparer.Ordinal).ToArray() : null;
                 var link = AdvisoryLink(encodedId);
                 var freshness = new FeedFreshness(Name, timeProvider.GetUtcNow())
                 {
@@ -137,11 +143,12 @@ public sealed partial class OsvFeed(FeedHttpClient http, IOptions<ThreatInventor
                 {
                     var fixedVersion = FixedVersion(advisory, group.Key);
                     foreach (var app in group)
-                    foreach (var reference in cves.Length == 0 ? [id] : cves)
+                    foreach (var reference in bundled || cves.Length == 0 ? [id] : cves)
                         advisoryFindings.Add(new(FeedData.FindingKey(app.Id, FindingType.Vulnerability, reference),
                             app.Id, FindingType.Vulnerability, severity)
                         {
                             VulnerabilityId = reference,
+                            CveAliases = aliases,
                             AdvisoryUrl = link,
                             Freshness = freshness,
                             RecommendedVersion = fixedVersion
