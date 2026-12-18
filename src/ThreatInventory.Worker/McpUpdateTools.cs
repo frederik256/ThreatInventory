@@ -142,7 +142,7 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
             label.StartsWith(machine + ".", StringComparison.OrdinalIgnoreCase) ||
             label.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase))
             return true;
-        return (label.Contains('.') && IPAddress.TryParse(label, out _)) ||
+        return (label.Count(character => character == '.') == 3 && IPAddress.TryParse(label, out _)) ||
             IsWithinDomain(label, "localhost") || IsWithinDomain(label, "local") ||
             IsWithinDomain(label, "internal") || IsWithinDomain(label, "home.arpa") ||
             (LocalDomain.Length != 0 && IsWithinDomain(label, LocalDomain));
@@ -160,7 +160,17 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
 
     private static string? PublicVersion(string? value) =>
         value is { Length: > 0 and <= 64 } && VersionPattern().IsMatch(value) &&
-        !value.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(IsPrivateLabel) ? value : null;
+        !ProductLabelPattern().Matches(value).Any(match => IsPrivateVersionLabel(match.Value)) ? value : null;
+
+    private static bool IsPrivateVersionLabel(string label)
+    {
+        if (IsPrivateLabel(label))
+            return true;
+        for (var index = 0; index < label.Length - 1; index++)
+            if (label[index] is '.' or '-' && IsPrivateLabel(label[(index + 1)..]))
+                return true;
+        return false;
+    }
 
     private static Uri? PublicAdvisory(Uri? url)
     {

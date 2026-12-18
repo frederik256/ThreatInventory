@@ -49,6 +49,23 @@ public sealed class McpUpdateToolsTests
     }
 
     [Theory]
+    [InlineData("1.2.3+{0}", false)]
+    [InlineData("1.2.3-preview.{0}.example.com", false)]
+    [InlineData("1.2.3-corp.example.local", false)]
+    [InlineData("1.2.3+192.0.2.1", false)]
+    [InlineData("1.2.3+C:\\private", false)]
+    [InlineData("1.2.3-beta+build.4", true)]
+    public async Task ListUpdatesRedactsPrivateVersionMetadata(string label, bool isPublic)
+    {
+        var version = string.Format(CultureInfo.InvariantCulture, label, Environment.MachineName);
+        var tools = CreateTools(new("app", "Editor", version), new("finding", "app",
+            FindingType.Outdated, FindingSeverity.Low) { RecommendedVersion = version });
+        var update = Assert.Single((await tools.ListUpdatesAsync()).Updates);
+        Assert.Equal(isPublic ? version : null, update.InstalledVersion);
+        Assert.Equal(isPublic ? version : null, update.RecommendedVersion);
+    }
+
+    [Theory]
     [InlineData("2026-12-19T10:00")]
     [InlineData("2026-12-19T10:00Z")]
     [InlineData("2026-12-19T16:00+06:00")]
