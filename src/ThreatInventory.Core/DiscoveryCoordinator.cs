@@ -23,14 +23,24 @@ public sealed class DiscoveryCoordinator(IEnumerable<IInstalledAppCollector> col
     public Task<bool> TryTriggerDiscoveryAsync(CancellationToken cancellationToken = default) =>
         TryFullDiscoveryAsync(respectCooldown: true, cancellationToken);
 
+    internal bool CanTriggerDiscovery()
+    {
+        if (!IsAvailable || !_scan.Wait(0))
+            return false;
+        try { return !IsCoolingDown; }
+        finally { _scan.Release(); }
+    }
+
+    private bool IsCoolingDown => _lastFull is { } finished &&
+        clock.GetElapsedTime(finished) < options.Value.Schedule.TriggerCooldown;
+
     internal async Task<bool> TryFullDiscoveryAsync(bool respectCooldown, CancellationToken cancellationToken)
     {
         if (!IsAvailable || !await _scan.WaitAsync(0, cancellationToken))
             return false;
         try
         {
-            if (respectCooldown && _lastFull is { } finished &&
-                clock.GetElapsedTime(finished) < options.Value.Schedule.TriggerCooldown)
+            if (respectCooldown && IsCoolingDown)
                 return false;
             try { await RefreshAsync(true, [], cancellationToken); }
             finally { _lastFull = clock.GetTimestamp(); }

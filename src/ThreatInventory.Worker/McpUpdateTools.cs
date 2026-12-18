@@ -1,0 +1,192 @@
+using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
+using ThreatInventory.Core;
+using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Intelligence;
+using ThreatInventory.Core.Models;
+
+namespace ThreatInventory.Worker;
+
+internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvider clock,
+    IIntelligenceScanTrigger intelligence, IDiscoveryScanTrigger discovery)
+{
+    [McpServerTool(Name = "list_updates", ReadOnly = true, OpenWorld = false, UseStructuredContent = true)]
+    [Description("List actionable updates only. Filter by type (Vulnerability, EndOfLife, Outdated, or KEV) or minimum severity (Low, Medium, High, Critical).")]
+    public async Task<UpdatePage> ListUpdatesAsync(string? type = null, string? minimumSeverity = null,
+        int offset = 0, int limit = 25, CancellationToken cancellationToken = default)
+    {
+        if (offset < 0 || limit is < 1 or > 100)
+            throw new McpException("Use a non-negative offset and a limit between 1 and 100.");
+        var kevOnly = string.Equals(type, "KEV", StringComparison.OrdinalIgnoreCase);
+        var findingType = kevOnly ? null : ParseFilter<FindingType>(type);
+        var severity = ParseFilter<FindingSeverity>(minimumSeverity);
+        var state = await stateStore.LoadAsync(cancellationToken);
+        var page = Actionable(state, clock.GetUtcNow()).Where(pair =>
+                (!kevOnly || pair.Finding.IsKnownExploited) &&
+                (findingType is null || pair.Finding.Type == findingType) &&
+                (severity is null || pair.Finding.Severity >= severity))
+            .Skip(offset).Take(limit + 1).Select(pair => Project(pair.Finding, pair.App)).ToArray();
+        return new(page.Take(limit).ToArray(), page.Length > limit ? offset + limit : null);
+    }
+
+    [McpServerTool(Name = "get_update_details", ReadOnly = true, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Get the public details and feed freshness of an actionable update by its ID from list_updates.")]
+    public async Task<UpdateDetails> GetUpdateDetailsAsync(string findingId, CancellationToken cancellationToken)
+    {
+        ValidateId(findingId);
+        var state = await stateStore.LoadAsync(cancellationToken);
+        foreach (var (finding, app) in Actionable(state, clock.GetUtcNow()))
+        {
+            if (PublicId(finding.Id) != findingId)
+                continue;
+            var freshness = finding.Freshness is { } source &&
+                source.FeedName is MozillaReleaseFeed.FeedName or ChromeReleaseFeed.FeedName or
+                    EndOfLifeFeed.FeedName or OsvFeed.FeedName or KevFeed.FeedName ? source : null;
+            return new(Project(finding, app), freshness);
+        }
+        throw new McpException("Actionable finding not found.");
+    }
+
+    [McpServerTool(Name = "trigger_scan", Destructive = false, OpenWorld = true, UseStructuredContent = true)]
+    [Description("Request a background intelligence or discovery refresh. Requests are coalesced and cooldown-limited; acceptance is not a completion guarantee.")]
+    public ScanRequest TriggerScan(string kind = "intelligence") =>
+        kind?.ToLowerInvariant() switch
+        {
+            "intelligence" => new(intelligence.TryTrigger()),
+            "discovery" => new(discovery.TryTrigger()),
+            _ => throw new McpException("Scan kind must be intelligence or discovery.")
+        };
+
+    [McpServerTool(Name = "snooze_finding", Destructive = false, OpenWorld = false, UseStructuredContent = true)]
+    [Description("Acknowledge an actionable finding until a date within 30 days. Use its ID from list_updates and give a short reason.")]
+    public async Task<SnoozeResult> SnoozeFindingAsync(string findingId, DateTimeOffset untilUtc, string reason,
+        CancellationToken cancellationToken)
+    {
+        ValidateId(findingId);
+        if (string.IsNullOrWhiteSpace(reason) || reason.Length > 256 || reason.Any(char.IsControl))
+            throw new McpException("A snooze reason must contain 1 to 256 characters and no control characters.");
+        var saved = false;
+        untilUtc = untilUtc.ToUniversalTime();
+        await stateStore.UpdateAsync(state =>
+        {
+            var now = clock.GetUtcNow();
+            if (untilUtc <= now || untilUtc > now.AddDays(30))
+                throw new McpException("Snooze expiry must be in the future and within 30 days.");
+            var match = Actionable(state, now).FirstOrDefault(pair => PublicId(pair.Finding.Id) == findingId).Finding;
+            if (match is null)
+                return state;
+            saved = true;
+            return state with
+            {
+                Findings = state.Findings.Select(finding => finding.Id == match.Id
+                    ? finding with { Status = FindingStatus.Snoozed } : finding).ToArray(),
+                Snoozes = state.Snoozes.Where(snooze => snooze.FindingId != match.Id)
+                    .Append(new(match.Id, untilUtc, reason.Trim())).ToArray()
+            };
+        }, cancellationToken);
+        if (!saved)
+            throw new McpException("Actionable finding not found.");
+        return new(untilUtc);
+    }
+
+    private static IEnumerable<(Finding Finding, InstalledApp App)> Actionable(ThreatInventoryState state, DateTimeOffset now)
+    {
+        var apps = state.Apps.ToLookup(app => app.Id, StringComparer.Ordinal);
+        var snoozes = state.Snoozes.ToLookup(snooze => snooze.FindingId, StringComparer.Ordinal);
+        foreach (var finding in state.Findings)
+        {
+            if (finding.Status == FindingStatus.Resolved)
+                continue;
+            var acknowledgements = snoozes[finding.Id];
+            if (acknowledgements.Any(snooze => snooze.UntilUtc > now) ||
+                (finding.Status == FindingStatus.Snoozed && !acknowledgements.Any()))
+                continue;
+            if (apps[finding.AppId].FirstOrDefault() is { } app)
+                yield return (finding, app);
+        }
+    }
+
+    private static Update Project(Finding finding, InstalledApp app) => new(
+        PublicId(finding.Id), PublicProduct(app.ProductName), PublicVersion(app.InstalledVersion),
+        PublicVersion(finding.RecommendedVersion), finding.Type.ToString(), finding.Severity.ToString(),
+        finding.IsKnownExploited, finding.IsApproachingEndOfLife, PublicAdvisory(finding.AdvisoryUrl),
+        (finding.CveAliases ?? []).Append(finding.VulnerabilityId)
+            .OfType<string>().Where(id => id.Length <= 32 && CvePattern().IsMatch(id))
+            .Distinct(StringComparer.Ordinal).Take(20).ToArray());
+
+    private static string? PublicProduct(string name)
+    {
+        var words = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (name.Length > 128 || !ProductPattern().IsMatch(name) || words.Any(word =>
+            word.Contains('.') && !word.StartsWith('.') && Uri.CheckHostName(word) != UriHostNameType.Unknown ||
+            word.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase) ||
+            word.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase)))
+            return null;
+        return string.Join(' ', words);
+    }
+
+    private static string? PublicVersion(string? value) =>
+        value is { Length: > 0 and <= 64 } && VersionPattern().IsMatch(value) ? value : null;
+
+    private static Uri? PublicAdvisory(Uri? url)
+    {
+        if (url is not { IsAbsoluteUri: true, Scheme: "https", IsDefaultPort: true, UserInfo.Length: 0 })
+            return null;
+        var path = url.AbsolutePath;
+        if (path.Length > 256)
+            return null;
+        var publicPath = url.Host switch
+        {
+            "www.firefox.com" => path is "/en-US/firefox/releases/" or "/en-US/firefox/enterprise/",
+            "chromereleases.googleblog.com" => path == "/",
+            "endoflife.date" => EolPathPattern().IsMatch(path),
+            "osv.dev" => OsvPathPattern().IsMatch(path),
+            _ => false
+        };
+        return publicPath ? new(url.GetLeftPart(UriPartial.Path)) : null;
+    }
+
+    private static T? ParseFilter<T>(string? input) where T : struct, Enum
+    {
+        if (input is null)
+            return null;
+        if (Enum.GetNames<T>().Any(name => name.Equals(input, StringComparison.OrdinalIgnoreCase)))
+            return Enum.Parse<T>(input, ignoreCase: true);
+        throw new McpException("Unrecognized update type or severity filter.");
+    }
+
+    private static string PublicId(string id) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
+
+    private static void ValidateId(string? id)
+    {
+        if (id is not { Length: 64 } || id.Any(c => !char.IsAsciiHexDigitLower(c)))
+            throw new McpException("Use a finding ID from list_updates.");
+    }
+
+    [GeneratedRegex(@"\A[\p{L}\p{N}.][\p{L}\p{N} .()+_-]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex ProductPattern();
+
+    [GeneratedRegex(@"\A[vV]?[0-9][0-9A-Za-z.+_-]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex VersionPattern();
+
+    [GeneratedRegex(@"\ACVE-[0-9]{4}-[0-9]{4,}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex CvePattern();
+
+    [GeneratedRegex(@"\A/[a-z0-9][a-z0-9-]*/?\z", RegexOptions.CultureInvariant)]
+    private static partial Regex EolPathPattern();
+
+    [GeneratedRegex(@"\A/vulnerability/[A-Za-z0-9][A-Za-z0-9_.-]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex OsvPathPattern();
+
+    public sealed record Update(string FindingId, string? ProductName, string? InstalledVersion,
+        string? RecommendedVersion, string Type, string Severity, bool IsKnownExploited,
+        bool IsApproachingEndOfLife, Uri? AdvisoryUrl, string[] Cves);
+    public sealed record UpdatePage(Update[] Updates, int? NextOffset);
+    public sealed record UpdateDetails(Update Update, FeedFreshness? Freshness);
+    public sealed record ScanRequest(bool Accepted);
+    public sealed record SnoozeResult(DateTimeOffset UntilUtc);
+}

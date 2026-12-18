@@ -1,14 +1,23 @@
+using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ThreatInventory.Core.Abstractions;
 
 namespace ThreatInventory.Core;
 
+public interface IDiscoveryScanTrigger
+{
+    bool TryTrigger();
+}
+
 public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCoordinator? discovery = null,
-    IInstallWatcher? watcher = null, TimeProvider? clock = null) : BackgroundService
+    IInstallWatcher? watcher = null, TimeProvider? clock = null) : BackgroundService, IDiscoveryScanTrigger
 {
     private static readonly TimeSpan MaxScheduleDelay = TimeSpan.FromDays(30);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private readonly Channel<bool> _requests = Channel.CreateBounded<bool>(1);
+
+    public bool TryTrigger() => discovery?.CanTriggerDiscovery() == true && _requests.Writer.TryWrite(true);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -19,7 +28,24 @@ public sealed class InventoryWorker(ILogger<InventoryWorker> logger, DiscoveryCo
             return;
         }
 
-        await Task.WhenAll(WatchInstallsAsync(discovery, stoppingToken), ScheduleDiscoveryAsync(discovery, stoppingToken));
+        try
+        {
+            await Task.WhenAll(WatchInstallsAsync(discovery, stoppingToken),
+                ScheduleDiscoveryAsync(discovery, stoppingToken), RunRequestedDiscoveryAsync(discovery, stoppingToken));
+        }
+        finally
+        {
+            _requests.Writer.TryComplete();
+        }
+    }
+
+    private async Task RunRequestedDiscoveryAsync(DiscoveryCoordinator coordinator, CancellationToken token)
+    {
+        while (await _requests.Reader.WaitToReadAsync(token))
+        {
+            try { await RunDiscoveryAsync(() => coordinator.TryTriggerDiscoveryAsync(token)); }
+            finally { _requests.Reader.TryRead(out _); }
+        }
     }
 
     private async Task ScheduleDiscoveryAsync(DiscoveryCoordinator coordinator, CancellationToken token)

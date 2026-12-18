@@ -2,7 +2,8 @@
 
 ThreatInventory is a C# worker service targeting .NET 10 LTS. It discovers installed
 software and portable binaries on Windows, evaluates the local inventory for
-vulnerabilities and end-of-life software, and sends actionable SMTP alerts when configured.
+vulnerabilities and end-of-life software, sends actionable SMTP alerts when configured,
+and exposes actionable updates over a read-only MCP interface.
 
 ## Layout
 
@@ -17,9 +18,9 @@ vulnerabilities and end-of-life software, and sends actionable SMTP alerts when 
 - `tests/ThreatInventory.IntegrationTests`: xUnit tests with
   [Testcontainers for .NET](https://dotnet.testcontainers.org/). Tests use nginx
   for an HTTP smoke test, WireMock for intelligence feeds, and Mailpit for SMTP
-  delivery. None is an application dependency.
-- `tests/ThreatInventory.E2ETests`: xUnit smoke test that launches the built
-  worker as a separate process and verifies startup without Docker.
+  delivery. MCP integration tests use real loopback Kestrel without containers.
+- `tests/ThreatInventory.E2ETests`: xUnit tests that launch the built worker as a
+  separate process and verify startup and MCP with the official C# client.
 
 ## Core configuration and storage
 
@@ -32,7 +33,7 @@ and filesystem changes trigger debounced, incremental discovery between full sca
 If filesystem notifications overflow, the worker rescans the configured roots.
 The intelligence scheduler evaluates the inventory already in local state. On a
 fresh installation, discovery must populate inventory before intelligence can
-evaluate it. Linux discovery and the MCP endpoint are not yet implemented.
+evaluate it. Linux discovery is not yet implemented.
 
 On Windows, set `Discovery:ScanRoots` to a list of fully qualified directories,
 including roots on different drives if needed. The system Windows directory is
@@ -134,8 +135,52 @@ Bulk GET payloads and their HTTP validators are persisted in state for condition
 requests. The `Intelligence` section configures endpoints (`MozillaUrl`,
 `ChromeUrl`, `EndOfLifeUrl`, `OsvBaseUrl`, `KevUrl`), `RequestTimeout`
 (20 seconds), `MaxResponseBytes` (8 MiB per response), and
-`EndOfLifeWarningDays` (90). Runs are single-flight; the internal trigger uses
-`Schedule:TriggerCooldown` and is not remotely exposed in this phase.
+`EndOfLifeWarningDays` (90). Runs are single-flight, and on-demand scan
+requests are subject to `Schedule:TriggerCooldown` (default: five minutes).
+
+## Read-only MCP over Streamable HTTP
+
+The worker serves MCP at `http://127.0.0.1:8765/mcp` by default. It uses
+stateless Streamable HTTP only (no stdio or legacy SSE endpoint). Configure
+`ThreatInventory:Mcp` to use a different loopback address or port. The defaults
+are `ListenAddress=127.0.0.1`, `Port=8765`, `MaxConcurrentConnections=16`,
+`MaxRequestBodyBytes=65536`, and `RequestsPerMinutePerToken=30`. Request
+headers are capped at 8 KiB and 32 headers; clients sending a browser
+`Origin` header are rejected. Standard ASP.NET Core URL settings do not
+change the listener.
+
+Generate a high-entropy token (for example, 32 random bytes encoded as 64 hex
+characters). Using the admin provisioning approach described above, save
+it in `ThreatInventorySecrets.McpBearerToken` while preserving the existing
+SMTP password. For systemd `LoadCredential`, use `mcpBearerToken` at the
+credential source. The worker reads the protected token at startup; restart
+after provisioning or rotation. Missing or invalid tokens leave all MCP calls
+unauthorized. Supply `Authorization: Bearer <token>` on every MCP request.
+Never put the token in the URL, application configuration, or logs.
+
+For a local client, use the loopback URL. For a cloud client, configure a
+[NetBird Reverse Proxy](https://docs.netbird.io/manage/reverse-proxy) with
+the loopback MCP listener as its upstream. Point the client at the HTTPS
+proxy URL ending in `/mcp` and configure its bearer credential separately.
+Leave Kestrel on loopback, keep inbound firewall ports closed, and verify
+that the proxy forwards the authorization header without logging it. The
+client or its connector must support custom bearer headers; if its setup
+only offers OAuth or cannot send headers, use a compatible client or keep
+access local rather than removing authentication.
+
+| Tool | Purpose |
+| --- | --- |
+| `list_updates` | List actionable findings; optionally filter by `type` (`Vulnerability`, `EndOfLife`, `Outdated`, or `KEV`) and `minimumSeverity` (`Low` through `Critical`). Use `offset` and `limit` (1–100) to page. |
+| `get_update_details` | Use the opaque `findingId` from the list to retrieve one actionable finding and its public feed freshness. |
+| `trigger_scan` | Request an `intelligence` or `discovery` refresh by `kind` (default: intelligence). Returns acceptance immediately, not scan results; requests coalesce and cannot bypass cooldown or single-flight protection. Discovery requires platform support. |
+| `snooze_finding` | Acknowledge one actionable finding using its `findingId`, an ISO 8601 `untilUtc` timestamp in the next 30 days, and a `reason` of 1–256 characters. Snoozes are saved locally; reasons are not returned. |
+
+MCP never exposes full inventory, installation paths, registry keys, or host
+identity. Output is limited to update identifiers, safe product and version
+labels, severity, CVE/KEV and EOL information, public advisory links, and
+public feed freshness. There are no installation, remediation or arbitrary
+command tools; requesting scans and acknowledging findings do not modify
+installed software.
 
 ## Build and test locally
 

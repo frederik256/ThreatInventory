@@ -211,6 +211,38 @@ public sealed class DiscoveryCoordinatorTests
     }
 
     [Fact]
+    public async Task BackgroundTriggerRejectsRequestsDuringStartupCooldownAndAnInFlightScan()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var registry = new Collector();
+        var clock = new Clock();
+        var schedule = new ScheduledClock();
+        var coordinator = Coordinator(registry, new Scanner(), new StateStore(), clock);
+        using var worker = new InventoryWorker(NullLogger<InventoryWorker>.Instance, coordinator, clock: schedule);
+        await worker.StartAsync(timeout.Token);
+        try
+        {
+            await schedule.Timers.Reader.ReadAsync(timeout.Token);
+            Assert.False(worker.TryTrigger());
+            registry.BlockOn = settle.Task;
+            registry.OnCollect = () => running.SetResult();
+            clock.Advance(TimeSpan.FromMinutes(5));
+
+            Assert.True(worker.TryTrigger());
+            await running.Task.WaitAsync(timeout.Token);
+            Assert.False(worker.TryTrigger());
+            Assert.Equal(2, registry.Calls);
+        }
+        finally
+        {
+            settle.TrySetResult();
+            await worker.StopAsync(timeout.Token);
+        }
+    }
+
+    [Fact]
     public async Task ExplicitAppRemovalResolvesItsFindingWithoutRunningScan()
     {
         var registry = new Collector();
@@ -333,11 +365,13 @@ public sealed class DiscoveryCoordinatorTests
     {
         public DiscoverySource Source => source;
         public IReadOnlyList<InstalledApp>? Snapshot { get; set; } = [];
-        public Task BlockOn { get; init; } = Task.CompletedTask;
+        public Task BlockOn { get; set; } = Task.CompletedTask;
+        public Action? OnCollect { get; set; }
         public int Calls { get; private set; }
         public async Task<IReadOnlyList<InstalledApp>?> TryCollectSnapshotAsync(CancellationToken cancellationToken)
         {
             Calls++;
+            OnCollect?.Invoke();
             await BlockOn.WaitAsync(cancellationToken);
             return Snapshot;
         }

@@ -1,0 +1,178 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using ThreatInventory.Core;
+using ThreatInventory.Core.Abstractions;
+using ThreatInventory.Core.Configuration;
+using ThreatInventory.Core.Intelligence;
+using ThreatInventory.Core.Models;
+using ThreatInventory.Core.Secrets;
+using ThreatInventory.Worker;
+using Xunit;
+
+namespace ThreatInventory.IntegrationTests;
+
+public sealed class McpHttpTests
+{
+    private const string Token = "test-token-not-used-outside-this-test";
+    private const string ToolsRequest = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""";
+
+    [Fact]
+    public async Task KestrelBindsOnlyLoopbackAndRequiresBearerAuthentication()
+    {
+        using var host = await StartAsync();
+        using var client = CreateClient(host);
+        var endpoint = client.BaseAddress!;
+        Assert.Equal("127.0.0.1", endpoint.Host);
+
+        using var missing = await SendAsync(client);
+        Assert.Equal(HttpStatusCode.Unauthorized, missing.StatusCode);
+        Assert.Equal("Bearer", Assert.Single(missing.Headers.WwwAuthenticate).Scheme);
+        using var bad = await SendAsync(client, Token + "x");
+        Assert.Equal(HttpStatusCode.Unauthorized, bad.StatusCode);
+        using var duplicate = await SendAsync(client, Token + ", Bearer " + Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, duplicate.StatusCode);
+        using var origin = await SendAsync(client, Token, request =>
+            request.Headers.Add("Origin", "https://browser.example"));
+        Assert.Equal(HttpStatusCode.Forbidden, origin.StatusCode);
+
+        using var good = await SendAsync(client, Token);
+        Assert.Equal(HttpStatusCode.OK, good.StatusCode);
+        Assert.False(good.Headers.Contains("Mcp-Session-Id"));
+        Assert.False(good.Headers.Contains("Server"));
+        Assert.Contains("list_updates", await good.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+
+        using var get = await client.GetAsync("mcp");
+        Assert.Equal(HttpStatusCode.Unauthorized, get.StatusCode);
+        using var legacy = await client.GetAsync("mcp/sse");
+        Assert.Equal(HttpStatusCode.NotFound, legacy.StatusCode);
+    }
+
+    [Fact]
+    public async Task MissingTokenFailsClosed()
+    {
+        using var host = await StartAsync(token: null);
+        using var client = CreateClient(host);
+        using var response = await SendAsync(client, Token);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task RateLimitIsSharedByAuthenticatedConnectionsAndDoesNotQueue()
+    {
+        using var host = await StartAsync(requestsPerMinute: 1);
+        using var first = CreateClient(host);
+        using var second = CreateClient(host);
+        using var denied = await SendAsync(first, "wrong");
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+        using var allowed = await SendAsync(first, Token);
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        using var throttled = await SendAsync(second, Token);
+        Assert.Equal(HttpStatusCode.TooManyRequests, throttled.StatusCode);
+    }
+
+    [Fact]
+    public async Task RejectsLargeBodiesAndHeaders()
+    {
+        using var host = await StartAsync();
+        using var client = CreateClient(host);
+        using var oversized = await SendAsync(client, Token, body: ToolsRequest + new string(' ', 2048));
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, oversized.StatusCode);
+        using var chunked = await SendAsync(client, Token, request => request.Headers.TransferEncodingChunked = true,
+            body: ToolsRequest + new string(' ', 2048));
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, chunked.StatusCode);
+        using var header = await SendAsync(client, Token, request => request.Headers.Add("X-Large", new string('x', 9000)));
+        Assert.Equal(HttpStatusCode.RequestHeaderFieldsTooLarge, header.StatusCode);
+    }
+
+    [Fact]
+    public async Task ScanRequestsReturnAcceptanceWithoutWaitingForScan()
+    {
+        using var host = await StartAsync();
+        using var client = CreateClient(host);
+        const string trigger = """{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"trigger_scan","arguments":{"kind":"discovery"}}}""";
+        using var first = await SendAsync(client, Token, body: trigger);
+        Assert.Contains("\"accepted\":true", await first.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        using var again = await SendAsync(client, Token, body: trigger);
+        Assert.Contains("\"accepted\":false", await again.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    private static async Task<IHost> StartAsync(string? token = Token, int requestsPerMinute = 30)
+    {
+        var host = Host.CreateDefaultBuilder()
+            .ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["urls"] = "http://0.0.0.0:0",
+                ["preferHostingUrls"] = "true",
+                ["Kestrel:Endpoints:Other:Url"] = "http://0.0.0.0:0"
+            }))
+            .ConfigureThreatInventoryMcp()
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton(Options.Create(new ThreatInventoryOptions
+                {
+                    Mcp = new() { Port = 0, MaxRequestBodyBytes = 1024, RequestsPerMinutePerToken = requestsPerMinute }
+                }));
+                services.AddSingleton<ISecretsStore>(new TestSecrets(token));
+                services.AddSingleton<IStateStore, EmptyState>();
+                services.AddSingleton(TimeProvider.System);
+                services.AddSingleton<IIntelligenceScanTrigger, ScanTrigger>();
+                services.AddSingleton<IDiscoveryScanTrigger, ScanTrigger>();
+            })
+            .Build();
+        try { await host.StartAsync(); }
+        catch { host.Dispose(); throw; }
+        return host;
+    }
+
+    private static HttpClient CreateClient(IHost host)
+    {
+        var addresses = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!;
+        return new() { BaseAddress = new(Assert.Single(addresses.Addresses)), Timeout = TimeSpan.FromSeconds(10) };
+    }
+
+    private static async Task<HttpResponseMessage> SendAsync(HttpClient client, string? token = null,
+        Action<HttpRequestMessage>? configure = null, string body = ToolsRequest)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "mcp");
+        request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+        if (token is not null)
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+        configure?.Invoke(request);
+        return await client.SendAsync(request);
+    }
+
+    private sealed class TestSecrets(string? token) : ISecretsStore
+    {
+        public Task<ThreatInventorySecrets> LoadAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ThreatInventorySecrets { McpBearerToken = token });
+
+        public Task SaveAsync(ThreatInventorySecrets secrets, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class EmptyState : IStateStore
+    {
+        public Task<ThreatInventoryState> LoadAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new ThreatInventoryState());
+
+        public Task SaveAsync(ThreatInventoryState state, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task UpdateAsync(Func<ThreatInventoryState, ThreatInventoryState> update,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class ScanTrigger : IIntelligenceScanTrigger, IDiscoveryScanTrigger
+    {
+        private int _requested;
+        public bool TryTrigger() => Interlocked.Exchange(ref _requested, 1) == 0;
+    }
+}
