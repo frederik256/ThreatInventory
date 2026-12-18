@@ -8,12 +8,11 @@ internal sealed record CpeDesktopIdentity(string Vendor, string Product, string 
 
     internal static CpeDesktopIdentity? Resolve(InstalledApp app)
     {
-        var key = app.IntelligenceProductKey;
         var name = ProductIdentity.RawKey(app);
         var publisher = FuzzyProductMatcher.Publisher(app.Vendor);
         var signer = FuzzyProductMatcher.Publisher(app.Signer);
         var version = ProductIdentity.VersionKey(app.InstalledVersion);
-        return key switch
+        return CatalogKey(app) switch
         {
             "chrome" when name == "chrome" && Verified("google") => Numeric("google", "chrome", version),
             "firefox" when name == "firefox" && Verified("mozilla") => Numeric("mozilla", "firefox", version),
@@ -21,7 +20,7 @@ internal sealed record CpeDesktopIdentity(string Vendor, string Product, string 
                 Numeric("mozilla", "firefox", version.EndsWith("esr", StringComparison.OrdinalIgnoreCase)
                     ? version[..^3] : version, "esr"),
             "blender" when name == "blender" && Verified("blender") => Numeric("blender", "blender", version),
-            "libreoffice" when name == "libreoffice" && Verified("thedocument") =>
+            "libreoffice" when (name == "libreoffice" || HasLibreOfficeVersionSuffix(app.ProductName)) && Verified("thedocument") =>
                 Numeric("libreoffice", "libreoffice", version),
             _ => null
         };
@@ -30,6 +29,18 @@ internal sealed record CpeDesktopIdentity(string Vendor, string Product, string 
             (expected.Contains(publisher) || expected.Contains(signer)) &&
             (publisher.Length == 0 || expected.Contains(publisher)) &&
             (signer.Length == 0 || expected.Contains(signer));
+    }
+
+    internal static string? CatalogKey(InstalledApp app) =>
+        app.IntelligenceProductKey is { } key && key == ProductIdentity.RawKey(app) &&
+        HasLibreOfficeVersionSuffix(app.ProductName) ? "libreoffice" : app.IntelligenceProductKey;
+
+    private static bool HasLibreOfficeVersionSuffix(string displayName)
+    {
+        const string prefix = "LibreOffice ";
+        var name = displayName.Trim();
+        return name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            CpeApplicability.IsNumericVersion(name[prefix.Length..]);
     }
 
     private static CpeDesktopIdentity? Numeric(string vendor, string product, string version, string? update = null) =>

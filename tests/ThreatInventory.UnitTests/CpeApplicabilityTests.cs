@@ -16,6 +16,10 @@ public sealed class CpeApplicabilityTests
     [InlineData("firefox-esr", "Mozilla Firefox ESR", "Mozilla Corporation", "128.2esr", "firefox")]
     [InlineData("blender", "Blender", "Blender Foundation", "4.2.1", "blender")]
     [InlineData("libreoffice", "LibreOffice", "The Document Foundation", "25.8.0.1", "libreoffice")]
+    [InlineData("libreoffice", "LibreOffice 7.6.4.1", "The Document Foundation", "7.6.4.1", "libreoffice")]
+    [InlineData("libreoffice", "LibreOffice 7.6.4.1", "Other", "7.6.4.1", null)]
+    [InlineData("libreoffice", "LibreOffice Help Pack", "The Document Foundation", "7.6.4.1", null)]
+    [InlineData("libreoffice", "LibreOffice 7-6-4-1", "The Document Foundation", "7.6.4.1", null)]
     [InlineData("chrome", "Google Chrome", "Other", "140.0", null)]
     [InlineData("chrome", "Chrome Beta", "Google LLC", "140.0", null)]
     [InlineData("chrome", "Google Chrome", "Google LLC", "140.0-beta", null)]
@@ -33,6 +37,21 @@ public sealed class CpeApplicabilityTests
             Assert.Equal("esr", resolved?.Update);
             Assert.Equal("128.2", resolved?.Version);
         }
+    }
+
+    [Fact]
+    public void RecognizesTheVersionedLibreOfficeNameWhenCatalogLookupReturnsTheRawKey()
+    {
+        var app = new InstalledApp("app", "LibreOffice 7.6.4.1", "7.6.4.1") { Vendor = "The Document Foundation" };
+        var catalog = new ProductCatalog.Lookup([new ProductCatalog.Product("libreoffice", [])], []);
+        var raw = ProductIdentity.RawKey(app);
+        Assert.Equal("libreoffice-7-6-4-1", raw);
+        Assert.Equal(raw, catalog.Resolve(app));
+
+        var evaluated = app with { IntelligenceProductKey = raw };
+        Assert.Equal("libreoffice", CpeDesktopIdentity.CatalogKey(evaluated));
+        Assert.Equal("libreoffice", CpeDesktopIdentity.Resolve(evaluated)?.Product);
+        Assert.Null(CpeDesktopIdentity.Resolve(app with { IntelligenceProductKey = "another-product" }));
     }
 
     [Theory]
