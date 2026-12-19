@@ -201,12 +201,16 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
 
     private async Task<ControlResult> SetSecretsAsync(ControlRequest request, CancellationToken token)
     {
-        if (request.SmtpPassword is null && request.McpBearerToken is null ||
+        if (request.SmtpPassword is null && request.McpBearerToken is null && request.NvdApiKey is null &&
+            !request.ClearNvdApiKey ||
             request.SmtpPassword is not null && string.IsNullOrWhiteSpace(request.SmtpPassword))
             return ControlResult.Failure("Supply at least one non-empty secret.");
 
         if (request.McpBearerToken is { } bearerToken && !McpBearerTokenFormat.IsValid(bearerToken))
             return ControlResult.Failure("The MCP bearer token must be 32–512 characters using only ASCII letters, digits, or -_.~+/=.");
+        if (request.NvdApiKey is { } nvdApiKey &&
+            (request.ClearNvdApiKey || nvdApiKey.Length != 36 || !Guid.TryParseExact(nvdApiKey, "D", out _)))
+            return ControlResult.Failure("Supply an NVD key in UUID form, or clear the stored key, not both.");
 
         await _secretUpdates.WaitAsync(token);
         try
@@ -216,6 +220,7 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
             {
                 SmtpPassword = request.SmtpPassword ?? previous.SmtpPassword,
                 McpBearerToken = request.McpBearerToken ?? previous.McpBearerToken,
+                NvdApiKey = request.ClearNvdApiKey ? null : request.NvdApiKey ?? previous.NvdApiKey,
                 UpdatedAtUtc = clock.GetUtcNow()
             };
             try { await secretsStore.SaveAsync(updated, token); }
@@ -238,7 +243,8 @@ public sealed class ControlCommandHandler(IStateStore stateStore, ISecretsStore 
             Options = settings,
             Validation = new { Valid = validation.Succeeded, Errors = validation.Failures ?? [] },
             HasSmtpPassword = !string.IsNullOrEmpty(secrets.SmtpPassword),
-            HasMcpBearerToken = !string.IsNullOrEmpty(secrets.McpBearerToken)
+            HasMcpBearerToken = !string.IsNullOrEmpty(secrets.McpBearerToken),
+            HasNvdApiKey = !string.IsNullOrWhiteSpace(secrets.NvdApiKey)
         });
     }
 }

@@ -11,5 +11,6 @@ public sealed class ThreatInventorySecrets
 
     public string? SmtpPassword { get; init; }
     public string? McpBearerToken { get; init; }
+    public string? NvdApiKey { get; init; }
     public DateTimeOffset? UpdatedAtUtc { get; init; }
 }

@@ -20,6 +20,8 @@ public sealed record ControlRequest(string Command)
     public DateTimeOffset? UntilUtc { get; init; }
     public string? SmtpPassword { get; init; }
     public string? McpBearerToken { get; init; }
+    public string? NvdApiKey { get; init; }
+    public bool ClearNvdApiKey { get; init; }
 }
 
 public sealed record ControlResponse(bool Ok, JsonElement? Data, string? Error);
