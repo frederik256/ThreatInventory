@@ -232,7 +232,42 @@ OSV returns IDs from the batch API. Each scan fetches details for up to 128
 distinct matches; additional matches still produce findings, but may lack a
 fixed version, CVE aliases, or advisory-specific severity. Incomplete advisory
 details only prevent stale-finding resolution for the affected apps; an OSV
-batch failure still prevents OSV-wide resolution. NVD support is not included.
+batch failure still prevents OSV-wide resolution.
+
+### Optional NVD desktop vulnerability checks
+
+Set `Intelligence:EnableNvd=true` in the service configuration to enable this
+free NVD pilot. It checks curated Chrome, Firefox (including ESR), Blender and
+LibreOffice identities when the existing release/lifecycle feeds cover them
+and no OSV package mapping applies. Matching uses the locally discovered
+version and corroborating publisher information; it does not send the
+installed product, version, path or inventory to NVD. If a range or platform
+requirement cannot be evaluated from local evidence, its result is unknown.
+
+**No key is required.** Unless an NVD key is configured, requests use the
+public limit of five requests per rolling 30 seconds, spaced at least 6.1
+seconds apart. A free key raises the quota to 50 requests per 30 seconds.
+To store one without exposing it on the command line, run
+`threatinv secret set --nvd-api-key` and enter it at the prompt (or use
+`--from-stdin` for noninteractive input). On Windows this uses the
+DPAPI-protected secrets file; for an externally managed systemd credential,
+set the optional `nvdApiKey` at its source. Run
+`threatinv secret set --clear-nvd-api-key` to return to keyless operation
+with a writable secrets store.
+
+The first enabled run streams NVD's yearly archives and verifies their
+metadata hashes; this may take several minutes. Subsequent syncs page through
+modified CVEs no more often than every two hours and atomically store the
+last verified checkpoint in a private index alongside the state file
+(`state.json.nvd.json` by default). Failed or incomplete syncs leave prior
+findings and snoozes intact for versions still installed. A confirmed
+vulnerability is shown in local findings and can be enriched by CISA KEV,
+but does not prove which version fixes it, change update recommendations,
+or appear in the update-only MCP tools.
+
+**This product uses data from the NVD API but is not endorsed or certified by the NVD.**
+
+### Feed configuration
 
 Bulk GET payloads and their HTTP validators are persisted in state for conditional
 requests. The `Intelligence` section configures endpoints (`MozillaUrl`,

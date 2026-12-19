@@ -13,6 +13,7 @@ public sealed class IntelligenceOptions
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(20);
     public int MaxResponseBytes { get; set; } = 8 * 1024 * 1024;
     public int EndOfLifeWarningDays { get; set; } = 90;
+    public bool EnableNvd { get; set; }
     public Dictionary<string, OsvPackageOptions> OsvPackages { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     private static string ChromePlatform => OperatingSystem.IsLinux() ? "linux"

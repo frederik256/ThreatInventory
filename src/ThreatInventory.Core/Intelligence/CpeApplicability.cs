@@ -1,6 +1,4 @@
-using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace ThreatInventory.Core.Intelligence;
 
@@ -15,8 +13,15 @@ internal static class CpeApplicability
         if (configurations.ValueKind != JsonValueKind.Array || configurations.GetArrayLength() == 0)
             return CpeAssessment.Unknown;
         var result = CpeAssessment.NotApplicable;
+        var budget = 4096;
         foreach (var configuration in configurations.EnumerateArray())
-            result = Or(result, Evaluate(configuration, target, false, 0).Target);
+        {
+            result = Or(result, Evaluate(configuration, target, false, 0, ref budget).Target);
+            if (result == CpeAssessment.Applicable)
+                break;
+            if (budget <= 0)
+                return CpeAssessment.Unknown;
+        }
         return result;
     }
 
@@ -34,7 +39,7 @@ internal static class CpeApplicability
         version.Split('.').All(part => part.Length != 0 && part.All(char.IsAsciiDigit)) &&
         ProductIdentity.CompareVersions(version, version) == 0;
 
-    private static Outcome Evaluate(JsonElement node, CpeDesktopIdentity target, bool negated, int depth)
+    private static Outcome Evaluate(JsonElement node, CpeDesktopIdentity target, bool negated, int depth, ref int budget)
     {
         if (node.ValueKind != JsonValueKind.Object || depth >= 16)
             return new(CpeAssessment.Unknown, CpeAssessment.Unknown);
@@ -64,9 +69,11 @@ internal static class CpeApplicability
                 return new(CpeAssessment.Unknown, CpeAssessment.Unknown);
             foreach (var child in children.EnumerateArray())
             {
+                if (--budget < 0)
+                    return new(CpeAssessment.Unknown, CpeAssessment.Unknown);
                 count++;
                 var next = property == "cpeMatch" ? EvaluateCriterion(child, target, negated)
-                    : Evaluate(child, target, negated, depth + 1);
+                    : Evaluate(child, target, negated, depth + 1, ref budget);
                 result = and
                     ? new(And(result.Truth, next.Truth),
                         Or(And(result.Target, next.Truth), And(result.Truth, next.Target)))
@@ -157,20 +164,39 @@ internal static class CpeApplicability
         if (!pattern.Contains('*') && !pattern.Contains('?') && !pattern.Contains('\\'))
             return pattern.Equals(observed, StringComparison.OrdinalIgnoreCase)
                 ? CpeAssessment.Applicable : CpeAssessment.NotApplicable;
-        var regex = new StringBuilder("\\A");
+        Span<bool> matches = stackalloc bool[observed.Length + 1];
+        matches.Clear();
+        matches[0] = true;
+        var sawLiteral = false;
+        var sawTrailingWildcard = false;
         for (var i = 0; i < pattern.Length; i++)
         {
             var c = pattern[i];
-            if (c == '\\')
-                regex.Append(Regex.Escape(pattern[++i].ToString()));
-            else if (c is '*' or '?')
-                regex.Append(c == '*' ? ".*" : ".?");
+            if (c == '*')
+            {
+                sawTrailingWildcard |= sawLiteral;
+                for (var j = 1; j < matches.Length; j++)
+                    matches[j] |= matches[j - 1];
+            }
+            else if (c == '?')
+            {
+                sawTrailingWildcard |= sawLiteral;
+                for (var j = matches.Length - 1; j > 0; j--)
+                    matches[j] |= matches[j - 1];
+            }
             else
-                regex.Append(Regex.Escape(c.ToString()));
+            {
+                if (sawTrailingWildcard)
+                    return CpeAssessment.Unknown;
+                sawLiteral = true;
+                if (c == '\\')
+                    c = pattern[++i];
+                for (var j = matches.Length - 1; j > 0; j--)
+                    matches[j] = matches[j - 1] && char.ToLowerInvariant(c) == char.ToLowerInvariant(observed[j - 1]);
+                matches[0] = false;
+            }
         }
-        regex.Append("\\z");
-        return Regex.IsMatch(observed, regex.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant |
-            RegexOptions.NonBacktracking) ? CpeAssessment.Applicable : CpeAssessment.NotApplicable;
+        return matches[^1] ? CpeAssessment.Applicable : CpeAssessment.NotApplicable;
     }
 
     private static CpeAssessment And(CpeAssessment left, CpeAssessment right) => (left, right) switch

@@ -25,6 +25,10 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
                 if (string.Equals(statePath + AtomicPrivateFile.BackupSuffix, secretsPath, comparison) ||
                     string.Equals(secretsPath + AtomicPrivateFile.BackupSuffix, statePath, comparison))
                     errors.Add("StatePath and SecretsPath must not use each other's backup path.");
+                if (options.Intelligence.EnableNvd && new[] { secretsPath, secretsPath + AtomicPrivateFile.BackupSuffix }
+                    .Any(path => string.Equals(path, options.ResolvedNvdIndexPath, comparison) ||
+                        string.Equals(path, options.ResolvedNvdIndexPath + AtomicPrivateFile.BackupSuffix, comparison)))
+                    errors.Add("SecretsPath and its backup must not overlap the NVD index or its backup.");
             }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
             {
@@ -103,6 +107,9 @@ public sealed class ThreatInventoryOptionsValidator : IValidateOptions<ThreatInv
                 var secretsPath = Path.GetFullPath(options.ResolvedSecretsPath);
                 var dataFiles = new[] { statePath, statePath + AtomicPrivateFile.BackupSuffix,
                     secretsPath, secretsPath + AtomicPrivateFile.BackupSuffix };
+                if (options.Intelligence.EnableNvd)
+                    dataFiles = [.. dataFiles, options.ResolvedNvdIndexPath,
+                        options.ResolvedNvdIndexPath + AtomicPrivateFile.BackupSuffix];
                 if (dataFiles.Contains(socketPath, StringComparer.Ordinal) ||
                     dataFiles.Contains(socketPath + ".lock", StringComparer.Ordinal))
                     errors.Add("The control socket and its lock must not overlap state or secrets files.");

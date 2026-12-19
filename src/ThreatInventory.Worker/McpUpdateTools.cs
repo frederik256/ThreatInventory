@@ -107,7 +107,7 @@ internal sealed partial class McpUpdateTools(IStateStore stateStore, TimeProvide
         var snoozes = state.Snoozes.ToLookup(snooze => snooze.FindingId, StringComparer.Ordinal);
         foreach (var finding in state.Findings)
         {
-            if (finding.Status == FindingStatus.Resolved)
+            if (finding.Status == FindingStatus.Resolved || finding.Freshness?.FeedName == NvdFeed.FeedName)
                 continue;
             var acknowledgements = snoozes[finding.Id];
             if (acknowledgements.Any(snooze => snooze.UntilUtc > now) ||

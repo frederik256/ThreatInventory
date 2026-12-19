@@ -24,6 +24,14 @@ internal static class IntelligenceServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IIntelligenceFeed, EndOfLifeFeed>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IIntelligenceFeed, OsvFeed>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IIntelligenceFeed, KevFeed>());
+        services.TryAddSingleton<NvdFeed>(provider =>
+        {
+            var options = provider.GetRequiredService<IOptions<ThreatInventoryOptions>>().Value;
+            var index = new NvdIndex(options.ResolvedNvdIndexPath, provider.GetRequiredService<IFilePermissionEnforcer>());
+            var sync = new NvdSync(provider.GetRequiredService<FeedHttpClient>(),
+                provider.GetRequiredService<ISecretsStore>(), index, provider.GetRequiredService<TimeProvider>());
+            return new NvdFeed(sync, options.Intelligence);
+        });
         services.TryAddSingleton<ProductCatalog>();
         services.TryAddSingleton<IntelligenceEngine>();
         services.TryAddSingleton<IntelligenceScheduler>();

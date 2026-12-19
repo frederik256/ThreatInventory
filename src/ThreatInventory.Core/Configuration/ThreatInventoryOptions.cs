@@ -18,6 +18,7 @@ public sealed class ThreatInventoryOptions
     public ControlPipeOptions ControlPipe { get; set; } = new();
 
     internal string ResolvedStatePath => StatePath ?? Path.Combine(DataDirectory, "state.json");
+    internal string ResolvedNvdIndexPath => Path.GetFullPath(ResolvedStatePath) + ".nvd.json";
     internal string ResolvedSecretsPath => SecretsPath ?? Path.Combine(DataDirectory, "secrets.dat");
     internal string ResolvedUnixSocketPath => ControlPipe.UnixSocketPath ?? Path.Combine(DataDirectory, "control.sock");
 
