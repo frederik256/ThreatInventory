@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0]
+
+2026-12-19
+
+### Added
+
+- Opt-in NVD vulnerability checks cover Chrome, Firefox (including ESR),
+  Blender, and LibreOffice when release or lifecycle data covers the product
+  and no OSV package mapping applies. Enable them with
+  `Intelligence:EnableNvd=true`. CPE applicability is evaluated locally; no
+  installed products, versions, paths, or inventory are sent to NVD.
+  ([#24](https://github.com/frederik256/ThreatInventory/pull/24),
+  [#26](https://github.com/frederik256/ThreatInventory/pull/26))
+- NVD checks build a local index from verified yearly archives and keep it
+  current with incremental syncs. When enabled, checks use the public NVD
+  rate limit by default; an optional NVD API key raises the request quota.
+  ([#25](https://github.com/frederik256/ThreatInventory/pull/25))
+
 ## [0.5.0]
 
 2026-12-18
@@ -68,6 +86,7 @@
   next scan. Release archives still ship SHA-256 checksums.
   ([#17](https://github.com/frederik256/ThreatInventory/pull/17))
 
+[0.6.0]: https://github.com/frederik256/ThreatInventory/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/frederik256/ThreatInventory/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/frederik256/ThreatInventory/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/frederik256/ThreatInventory/compare/v0.2.1...v0.3.0
